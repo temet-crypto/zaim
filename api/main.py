@@ -752,7 +752,11 @@ async def _sync_and_cache(wallet_name):
                     pct = st.get("percentage_total_outputs_scanned") if isinstance(st, dict) else None
                     if pct is None and isinstance(st, dict):
                         pct = next((v for k, v in st.items() if "percent" in k), None)
-                    if pct is not None:
+                    # zingo v8 syncs continuously: past the tip its poll still
+                    # says "not complete", so a full scan counts as caught up.
+                    if pct is not None and float(pct) >= 100:
+                        sync_progress.pop(wallet_name, None)
+                    elif pct is not None:
                         sync_progress[wallet_name] = float(pct)
                         print(f"[sync] {wallet_name}: {float(pct):.1f}% scanned", flush=True)
                 except Exception:
