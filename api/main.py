@@ -407,6 +407,15 @@ PRE_BUILD_ERRORS = ("Propose send error", "Insufficient balance", "Invalid addre
                     "invalid address", "not a valid", "Parse error", "Review the plan")
 OUTCOME_UNKNOWN = ("The network did not confirm this transaction, but it may still go through. "
                    "Check your transactions before sending again")
+# Sub commands of the migration that only read or stop. Nothing can reach the
+# network from them, so a failure is a plain failure: telling someone a payment
+# "may still go through" after a plan that sent nothing is false.
+NO_SEND_ARGS = {"plan", "status", "cancel"}
+
+def _spends(command, args=None):
+    if command not in SPEND_COMMANDS:
+        return False
+    return not (command in ("drain", "migration") and args and str(args[0]) in NO_SEND_ARGS)
 
 def wallet_env(wallet_name):
     """Per-wallet isolation: zingo-cli takes an explicit --data-dir, so every
@@ -519,12 +528,12 @@ def _zec_in_session(s, wn, command, args=None):
     except zs.CommandFailed as e:
         text = str(e)
         print(f"[session] {wn} {command}: {_SEED_SHAPE.sub('[redacted]', text)[:600]}", flush=True)
-        if command in SPEND_COMMANDS and not any(k in text for k in PRE_BUILD_ERRORS):
+        if _spends(command, args) and not any(k in text for k in PRE_BUILD_ERRORS):
             # Anything past the proposal may have reached the network. Seen on
             # testnet: "Transmission failed", and the transaction mined anyway.
             # Reporting it as a failure invites a retry that pays twice.
             raise HTTPException(502, detail=OUTCOME_UNKNOWN)
-        if command in SPEND_COMMANDS and "Insufficient balance" in text:
+        if _spends(command, args) and "Insufficient balance" in text:
             # Plain words, not the engine's. "have 0" right after sign in is
             # almost always a wallet still catching up, not an empty one.
             if wn in sync_progress or not s.ready:
@@ -537,7 +546,7 @@ def _zec_in_session(s, wn, command, args=None):
     except zs.SessionDead:
         tail = " | ".join(list(s.stderr_tail)[-5:])
         print(f"[session] {wn} died: {_safe_cli_error(tail)}", flush=True)
-        if command in SPEND_COMMANDS:
+        if _spends(command, args):
             # It may have died after broadcasting. Never invite a retry.
             raise HTTPException(502, detail=OUTCOME_UNKNOWN)
         raise HTTPException(503, detail="The wallet engine restarted. Try again")
@@ -1680,14 +1689,18 @@ async def migration_status(session=Depends(get_session)):
         wallet_activity[mig_wn] = time.time()   # this screen open = keep migrating
     read_wn = mig_wn or wn
     orchard = 0
+    unread = False
     try:
         orchard = _orchard_zats(await azec(read_wn, "balance"))
     except Exception:
-        pass
+        unread = True
     marker = _read_marker(mig_wn) if mig_wn else None
     out = {"orchard_zats": orchard, "needed": orchard > SWEEP_MIN_ZATS,
            "view_only": wn.startswith("zv_"), "unlocked": bool(mig_wn),
            "active": bool(marker), "mode": (marker or {}).get("mode")}
+    if unread:
+        # Zero here would read as "already moved". Say the read failed instead.
+        out["error"] = "Could not read your balance. Try again in a minute"
     if marker and marker.get("mode") == "private":
         try:
             st = await azec(mig_wn, "migration", ["status"])
@@ -1857,8 +1870,8 @@ async def get_messages(session=Depends(get_session)):
             if not memo:
                 continue
             text, from_addr = _split_reply_tag(str(memo))
-            if not text or text.startswith("zaim-vault:") or text.startswith("zaim-sync:"):
-                continue  # vault-funding and contact-sync bookkeeping, not conversation
+            if not text or text.startswith(("zaim-vault:", "zaim-sync:", "ZAIM vault:", "ZAIM vault returned:")):
+                continue  # vault funding, payout and refund notes and contact sync: bookkeeping, not conversation
             messages.append({
                 "memo": text,
                 "from": from_addr,
@@ -1866,13 +1879,15 @@ async def get_messages(session=Depends(get_session)):
                 "txid": tx.get("txid", ""),
                 "datetime": tx.get("datetime", ""),
                 "height": tx.get("blockheight", ""),
+                "status": str(tx.get("status", "") or ""),
                 "amount": (tx.get("value", 0) / 1e8) if isinstance(tx.get("value"), int) else 0,
                 "sent": str(tx.get("kind", "")).lower().replace("-", "").replace("_", "")
                         in ("send", "sent", "sendtoself", "memotoself"),
             })
         return {"messages": messages, "count": len(messages)}
     except Exception:
-        return {"messages": [], "count": 0}
+        # "unread" tells the screen this is a failed read, not an empty inbox.
+        return {"messages": [], "count": 0, "unread": True}
 
 # ─── Payment requests · ZIP-321 ──────────────────────────────────────────────
 # A request is a fresh diversified z-address plus a zcash: URI any wallet can
@@ -1938,6 +1953,16 @@ async def request_create(req: RequestCreateReq, session=Depends(get_session)):
     _save_requests(wn, lst[:50])
     return {"request": rec}
 
+REQUEST_CLOCK_SLACK = 600   # a block's time can trail the wall clock by minutes
+
+def _tx_time(t):
+    """A transfer's unix time, or 0 when the engine did not give one. zingo
+    reports seconds; some builds print it as a string."""
+    try:
+        return float(t.get("datetime") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
 @app.get("/api/request/list")
 async def request_list(session=Depends(get_session)):
     """Requests, with paid status refreshed against the wallet's own transfers.
@@ -1952,7 +1977,10 @@ async def request_list(session=Depends(get_session)):
         except Exception:
             parsed = []
         changed = False
-        for r in lst:
+        # One transfer pays one request. Oldest request first, so two requests
+        # for the same amount are settled in the order they were made.
+        used = {r.get("txid") for r in lst if r.get("paid") and r.get("txid")}
+        for r in sorted(lst, key=lambda x: x.get("created", 0)):
             if r["paid"]:
                 continue
             for t in parsed:
@@ -1961,16 +1989,28 @@ async def request_list(session=Depends(get_session)):
                 kind = str(t.get("kind", "")).lower()
                 if "receiv" not in kind:
                     continue
+                if t.get("txid") and t.get("txid") in used:
+                    continue
                 t_addr = t.get("recipient_address") or t.get("address") or ""
                 try:
                     val = int(t.get("value", 0))
                 except (TypeError, ValueError):
                     val = 0
                 addr_hit = t_addr and t_addr == r["address"]
-                amt_hit = not t_addr and val == r["zats"]
+                # Amount alone is a weak match, so it also has to be a transfer
+                # that arrived after the request was made. Without this, money
+                # received last month marked a new request for the same amount
+                # as paid the moment it was created.
+                # A transfer with no time at all (an engine that does not print
+                # one) keeps the old behaviour rather than never being matched.
+                when = _tx_time(t)
+                amt_hit = (not t_addr and val == r["zats"]
+                           and (when == 0 or when >= float(r.get("created", 0)) - REQUEST_CLOCK_SLACK))
                 if addr_hit or amt_hit:
                     r["paid"] = True
                     r["txid"] = t.get("txid", "")
+                    if r["txid"]:
+                        used.add(r["txid"])
                     changed = True
                     break
         if changed:
@@ -2093,7 +2133,8 @@ async def get_transactions(session=Depends(get_session)):
         wallet_cache.setdefault(wn, {})["transactions"] = parsed
         return {"transactions": parsed}
     except Exception:
-        return {"transactions": []}
+        # "unread" tells the screen this is a failed read, not an empty wallet.
+        return {"transactions": [], "unread": True}
 
 @app.get("/api/wallet/seed")
 async def get_seed(session=Depends(get_session)):
@@ -2668,7 +2709,9 @@ def _intents_request(path, body=None, params=None):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(502, detail=f"Swap service unreachable: {e}")
+        # The reason goes to the log. A person gets words, not a resolver errno.
+        print(f"[swap] service unreachable: {e}", flush=True)
+        raise HTTPException(502, detail="The swap service is not answering right now. Try again in a minute")
 
 async def aintents(path, body=None, params=None):
     loop = asyncio.get_event_loop()
@@ -2924,7 +2967,20 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
     wn = session["wallet_name"]
     zats = int(rec["amount_units"])
     outputs = [{"address": rec["deposit_address"], "amount": zats}]
-    result = await azec(wn, "quicksend", [json.dumps(outputs)])
+    try:
+        result = await azec(wn, "quicksend", [json.dumps(outputs)])
+    except HTTPException as e:
+        if e.status_code in (502, 504):
+            # The ZEC may be on its way. Leaving the swap READY_TO_SEND would
+            # leave the send button live, and a second press pays twice. Park
+            # it as sent and unsure: the status poll settles it either way
+            # (the swap completes, or the quote lapses and nothing moved).
+            rec["status"] = "DEPOSIT_SENT"
+            rec["unsure"] = True
+            rec["updated"] = time.time()
+            save_swaps()
+            wallet_cache.pop(wn, None)
+        raise
     await azec(wn, "save")
     wallet_cache.pop(wn, None)
     txid = _extract_txid(result)
@@ -3016,8 +3072,10 @@ async def swap_status(swap_id: str, session=Depends(get_session)):
     if remote:
         # PENDING_DEPOSIT must not overwrite the richer local sell state
         # (we already broadcast the ZEC; the solver just hasn't seen it).
+        # Nor may it replace READY_TO_SEND: the ZEC has not left yet, and the
+        # send and cancel buttons both need that state to go on working.
         if not (rec.get("direction") == "sell" and remote == "PENDING_DEPOSIT"
-                and rec.get("status") == "DEPOSIT_SENT"):
+                and rec.get("status") in ("DEPOSIT_SENT", "READY_TO_SEND")):
             rec["status"] = remote
     details = st.get("swapDetails") or {}
     if isinstance(details, dict) and details:
@@ -3446,6 +3504,10 @@ async def geovault_cancel(vault_id: str, session=Depends(get_session)):
         save_vaults()
     ok = await _refund_vault(v, "cancelled")
     if not ok:
+        if v.get("status") == "review":
+            # The refund may have left escrow. A second try could pay twice.
+            raise HTTPException(502, detail="The refund may already be on its way. We are checking it, "
+                                            "so do not cancel again")
         raise HTTPException(502, detail="The refund did not go through. The vault is unchanged, try again")
     return {"ok": True, "vault": _vault_public(v, wn)}
 

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { T, F } from "./styles/maxpain.js";
 import { apiGet, apiPost } from "./api.js";
+import { Head, Err } from "./ui.jsx";
 import { takeSeed, canSpend, holdSeed } from "./ai/spendkey.js";
 
 // Four decimals for the big numbers; small ones (fees, what stays behind)
@@ -41,18 +42,18 @@ function Row({ k, v, color }) {
   );
 }
 
-function Choice({ title, tag, body, onClick, primary }) {
+function Choice({ title, tag, body, onClick, primary, disabled }) {
   return (
-    <button onClick={onClick} style={{
-      display: "block", width: "100%", textAlign: "left", cursor: "pointer",
+    <button onClick={onClick} disabled={disabled} style={{
+      display: "block", width: "100%", textAlign: "left", cursor: disabled ? "wait" : "pointer",
       background: primary ? T.teal : T.white, color: T.black,
       border: "none", borderBottom: `2px solid ${T.black}`, padding: "16px",
     }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 20, textTransform: "uppercase" }}>{title}</span>
+        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 24, textTransform: "uppercase" }}>{title}</span>
         {tag && <span className="mp-lbl-sm">{tag}</span>}
       </div>
-      <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.5, marginTop: 6 }}>{body}</div>
+      <div style={{ fontFamily: F.body, fontSize: 15, lineHeight: 1.45, marginTop: 6 }}>{body}</div>
     </button>
   );
 }
@@ -118,35 +119,28 @@ export default function Ironwood({ onBack }) {
     setBusy(false);
   };
 
-  const head = (
-    <div className="mp-head">
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <button onClick={onBack} aria-label="Back" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 18l-6-6 6-6" stroke={T.black} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </button>
-        <div className="mp-title">Ironwood</div>
-      </div>
-      <div className="mp-meta" style={{ color: T.blue }}>NU6.3</div>
-    </div>
-  );
+  const head = <Head title="Ironwood" onBack={onBack} />;
 
   const shown = err || pollErr;
-  const errBand = shown && (
-    <div className="mp-band" style={{ background: T.red, color: T.white, fontFamily: F.body, fontSize: 14 }}>{shown}</div>
-  );
+  const errBand = shown && <div className="mp-band" style={{ background: T.redTint }}><Err msg={shown} /></div>;
 
-  if (!status) return <div className="mp-scroll">{head}{errBand}<div className="mp-band"><span className="mp-quip">Checking your wallet…</span></div></div>;
+  if (!status) return (
+    <div className="mp-scroll">{head}{errBand}
+      {!shown && <div className="mp-band" aria-busy="true" aria-label="Checking your wallet"><div style={{ height: 44, width: "50%", background: T.faint }} /><div style={{ height: 12, width: "30%", background: T.faint, marginTop: 12 }} /></div>}
+      {shown && <div style={{ padding: 16 }}><button className="mp-btn ghost" onClick={refresh}>TRY AGAIN</button></div>}
+    </div>
+  );
 
   // Immediate path finished.
   if (done) return (
     <div className="mp-scroll">{head}
       <div className="mp-band" style={{ background: T.teal }}>
-        <div className="mp-lbl" style={{ marginBottom: 8 }}>SENT TO IRONWOOD</div>
-        <div className="mp-big" style={{ fontSize: 40 }}>{zec(done.migrated_zats)}</div>
-        <div className="mp-lbl-sm" style={{ marginTop: 6 }}>ZEC, NETWORK FEE {zec(done.fee_zats)}</div>
+        <div className="mp-lbl" style={{ marginBottom: 8 }}>On its way to Ironwood</div>
+        <div className="mp-big" style={{ fontSize: 44 }}>{zec(done.migrated_zats)}</div>
+        <div className="mp-lbl-sm" style={{ marginTop: 8 }}>ZEC. Network fee {zec(done.fee_zats)}</div>
       </div>
-      <div className="mp-band"><div className="mp-quip-sm">It shows in your balance once the network confirms it, usually within a few minutes.</div></div>
-      {done.txids.map((t) => <div key={t} className="mp-band mp-band-w"><div className="mp-mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{t}</div></div>)}
+      {done.txids.map((t) => <div key={t} className="mp-band mp-band-w"><div className="mp-lbl-sm" style={{ color: T.blue, marginBottom: 4 }}>Transaction</div><div className="mp-mono" style={{ fontSize: 11 }}>{t}</div></div>)}
+      <div style={{ padding: 16 }}><button className="mp-btn" onClick={onBack}>DONE</button></div>
     </div>
   );
 
@@ -156,44 +150,61 @@ export default function Ironwood({ onBack }) {
     const sent = status.parts_confirmed || 0;
     const pct = status.value_total ? Math.round(100 * (status.value_migrated || 0) / status.value_total) : 0;
     const splitting = String(status.phase || "").startsWith("note splitting") || status.phase === "planned";
+    // The server could not read the progress: say that, never "0 of 0 done".
+    const blind = !!status.error || (!splitting && !total);
     return (
       <div className="mp-scroll">{head}{errBand}
         <div className="mp-band" style={{ paddingTop: 20, paddingBottom: 18 }}>
-          <div className="mp-lbl" style={{ marginBottom: 10 }}>{splitting ? "PREPARING" : "TRANSFERS, MOVING PRIVATELY"}</div>
-          <div className="mp-big" style={{ fontSize: 44 }}>{splitting ? "Step 1 of 2" : `${sent} of ${total} done`}</div>
-          <div className="mp-lbl-sm" style={{ marginTop: 10 }}>{pct}% MOVED</div>
-          <div style={{ height: 10, border: `2px solid ${T.black}`, marginTop: 10 }}>
-            <div style={{ height: "100%", width: `${pct}%`, background: T.teal }} />
-          </div>
+          {blind ? (
+            <>
+              <div className="mp-mid">MOVING, BUT WE CANNOT SEE HOW FAR</div>
+              <div style={{ marginTop: 10 }}><Err msg={status.error || "Could not read the progress. Try again in a minute"} /></div>
+            </>
+          ) : (
+            <>
+              <div className="mp-lbl" style={{ marginBottom: 10 }}>{splitting ? "Getting ready" : "Moving privately"}</div>
+              <div className="mp-big" style={{ fontSize: 44 }}>{splitting ? "STEP 1 OF 2" : `${sent} OF ${total}`}</div>
+              {!splitting && (
+                <div style={{ display: "flex", gap: 4, marginTop: 14 }} role="progressbar" aria-valuenow={sent} aria-valuemin={0} aria-valuemax={total} aria-label="Transfers done">
+                  {Array.from({ length: Math.min(total, 24) }).map((_, i) => (
+                    <div key={i} style={{ flex: 1, height: 14, border: `2px solid ${T.black}`, background: i < Math.round(sent * Math.min(total, 24) / total) ? T.teal : "transparent" }} />
+                  ))}
+                </div>
+              )}
+              {!splitting && <div className="mp-lbl-sm" style={{ marginTop: 8 }}>{zec(status.value_migrated)} of {zec(status.value_total)} ZEC moved, {pct}%</div>}
+            </>
+          )}
         </div>
-        <Row k="Moved" v={`${zec(status.value_migrated)} of ${zec(status.value_total)} ZEC`} />
-        <Row k="Left in Orchard" v={`${zec(status.orchard_zats)} ZEC`} />
         {status.next_window_unix && <Row k="Next transfer" v={when(status.next_window_unix)} color={T.blue} />}
-        {status.finish_by_unix && <Row k="Finishes" v={when(status.finish_by_unix)} />}
-        <div className="mp-band">
-          <div className="mp-quip-sm">
-            {splitting
-              ? "First your balance is reshaped into standard sizes. Nothing leaves your wallet in this step."
-              : "Each transfer is a standard size, sent at a scheduled time, so it looks like everyone else's."}
-            {" "}Keep this screen open. Transfers are signed when their time comes, and that needs your wallet open.
-          </div>
+        {status.finish_by_unix && <Row k="Done" v={when(status.finish_by_unix)} />}
+        <div className="mp-band" style={{ background: T.blueTint }}>
+          <div className="mp-note">Keep this screen open. Each transfer is signed when its time comes</div>
         </div>
-        <button className="mp-btn ghost" disabled={busy} onClick={cancel} style={{ borderTop: `2px solid ${T.black}` }}>STOP MIGRATING</button>
+        <div style={{ padding: 16 }}><button className="mp-btn ghost" disabled={busy} onClick={cancel}>STOP</button></div>
       </div>
     );
   }
 
+  // The balance could not be read. Zero here would say "already moved".
+  if (status.error && !status.needed) return (
+    <div className="mp-scroll">{head}
+      <div className="mp-band" style={{ background: T.redTint }}><Err msg={status.error} /></div>
+      <div style={{ padding: 16 }}><button className="mp-btn ghost" onClick={refresh}>TRY AGAIN</button></div>
+    </div>
+  );
+
   // Nothing to move.
   if (!status.needed) return (
     <div className="mp-scroll">{head}{errBand}
-      <div className="mp-band">
-        <div className="mp-quip">Nothing to move.</div>
-        <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.5, marginTop: 10 }}>
+      <div className="mp-band" style={{ background: T.teal }}>
+        <div className="mp-big" style={{ fontSize: 44 }}>ALL MOVED</div>
+        <div className="mp-quip" style={{ marginTop: 10 }}>
           {status.orchard_zats > 0
-            ? `${zec(status.orchard_zats)} ZEC is still in Orchard, which is too little to be worth a transfer fee. It stays spendable there.`
-            : "Your shielded funds are already in Ironwood. New funds arrive there automatically."}
+            ? `${zec(status.orchard_zats)} ZEC stays in the old pool. It is too small to be worth a fee, and you can still spend it.`
+            : "New money lands in Ironwood by itself."}
         </div>
       </div>
+      <div style={{ padding: 16 }}><button className="mp-btn" onClick={onBack}>DONE</button></div>
     </div>
   );
 
@@ -202,23 +213,22 @@ export default function Ironwood({ onBack }) {
     const priv = plan.mode === "private";
     return (
       <div className="mp-scroll">{head}{errBand}
-        <div className="mp-section">{priv ? "PRIVATE MIGRATION PLAN" : "IMMEDIATE MIGRATION PLAN"}</div>
-        <Row k="Moves" v={`${zec(plan.migrated_zats)} ZEC`} color={T.teal} />
-        <Row k="Transfers" v={priv ? `${plan.transfers}, spread over time` : `${plan.transfers}, now`} />
-        {priv && plan.prep_transactions > 0 && <Row k="Preparation" v={`${plan.prep_transactions} to yourself`} />}
-        <Row k={priv ? "Fees, estimated" : "Network fee"} v={`${zec(plan.fee_zats)} ZEC`} />
-        {plan.stranded_zats > 0 && <Row k="Stays in Orchard" v={`${zec(plan.stranded_zats)} ZEC`} />}
-        <div className="mp-band">
-          <div className="mp-quip-sm">
-            {priv
-              ? "Smaller balances finish in a few hours. Larger ones are spread over a longer window on purpose. Keep this screen open while it runs."
-              : "One transfer, right away. The amount is visible on chain and can be linked to this wallet."}
-            {plan.stranded_zats > 0 && " What stays in Orchard is too small to move and remains spendable."}
-            {" "}Your address does not change.
-          </div>
+        <div className="mp-band" style={{ paddingTop: 20, paddingBottom: 18 }}>
+          <div className="mp-lbl" style={{ marginBottom: 10 }}>{priv ? "Private plan" : "One transfer, now"}</div>
+          <div className="mp-big" style={{ fontSize: 44, color: T.teal }}>{zec(plan.migrated_zats)}</div>
+          <div className="mp-lbl-sm" style={{ marginTop: 8 }}>ZEC moves</div>
         </div>
-        <button className="mp-btn display blue" disabled={busy} onClick={confirm}>{busy ? "STARTING…" : "CONFIRM AND START"}</button>
-        <button className="mp-btn ghost" disabled={busy} onClick={() => setPlan(null)} style={{ borderTop: `2px solid ${T.black}` }}>BACK</button>
+        <Row k="Transfers" v={priv ? `${plan.transfers}, spread over time` : `${plan.transfers}`} />
+        {priv && plan.prep_transactions > 0 && <Row k="First, to yourself" v={`${plan.prep_transactions}`} />}
+        <Row k={priv ? "Fees, about" : "Network fee"} v={`${zec(plan.fee_zats)} ZEC`} />
+        {plan.stranded_zats > 0 && <Row k="Too small to move" v={`${zec(plan.stranded_zats)} ZEC`} />}
+        <div className="mp-band" style={{ background: priv ? T.blueTint : T.redTint }}>
+          <div className="mp-note">{priv ? "Keep this screen open while it runs. Your address stays the same" : "The amount shows on chain and can be tied to this wallet"}</div>
+        </div>
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+          <button className="mp-btn blue" disabled={busy} onClick={confirm}>{busy ? "STARTING…" : "START"}</button>
+          <button className="mp-btn ghost" disabled={busy} onClick={() => setPlan(null)}>BACK</button>
+        </div>
       </div>
     );
   }
@@ -227,33 +237,22 @@ export default function Ironwood({ onBack }) {
   return (
     <div className="mp-scroll">{head}{errBand}
       <div className="mp-band" style={{ paddingTop: 20, paddingBottom: 18 }}>
-        <div className="mp-lbl" style={{ marginBottom: 10 }}>IN ORCHARD</div>
+        <div className="mp-lbl" style={{ marginBottom: 10 }}>In the old pool</div>
         <div className="mp-big" style={{ fontSize: 44 }}>{zec(status.orchard_zats)}</div>
-        <div className="mp-lbl-sm" style={{ marginTop: 6 }}>ZEC TO MOVE</div>
-      </div>
-      <div className="mp-band">
-        <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.55 }}>
-          Zcash moved shielded funds to a new pool, Ironwood, on July 28, 2026. Orchard no longer takes
-          new payments, so these funds need to move. Your address stays the same.
-        </div>
+        <div className="mp-quip-sm" style={{ marginTop: 12 }}>Zcash has a new pool, Ironwood. The old one takes no new money, so this needs to move.</div>
       </div>
       {needsSeed && (
         <div className="mp-band mp-band-w">
-          <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>YOUR SEED</div>
-          <div style={{ fontFamily: F.body, fontSize: 13, lineHeight: 1.5, marginBottom: 8 }}>
-            You signed in with a viewing key, which can read but not move funds. Moving them needs your
-            seed, the same as sending. It is used for this and not stored.
-          </div>
+          <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>Seed phrase, to move it</div>
           <textarea className="mp-input" rows={3} value={seedIn} onChange={(e) => setSeedIn(e.target.value)}
-            placeholder="24 words" autoComplete="off" spellCheck={false} style={{ width: "100%" }} />
+            placeholder="Your 24 words" autoComplete="off" autoCapitalize="none" spellCheck={false} style={{ width: "100%", resize: "none" }} />
         </div>
       )}
-      <div className="mp-section">CHOOSE HOW</div>
-      <Choice primary title="Private" tag="RECOMMENDED" onClick={() => !busy && review("private")}
-        body="Several standard size transfers spread over time, so they blend in with everyone else's. Hours for small balances, longer for large ones." />
-      <Choice title="Immediate" onClick={() => !busy && review("immediate")}
-        body="Everything in one transfer, now. Fastest, but the amount is visible on chain and links to this wallet." />
-      {busy && <div className="mp-band"><span className="mp-quip-sm">Working out the plan…</span></div>}
+      <Choice primary title="Private" tag="OUR PICK" disabled={busy} onClick={() => review("private")}
+        body="Many same size transfers over some hours. They look like everyone else's." />
+      <Choice title="Right now" disabled={busy} onClick={() => review("immediate")}
+        body="One transfer. Fast, but the amount shows on chain." />
+      {busy && <div className="mp-band"><span className="mp-note">Working out the plan…</span></div>}
     </div>
   );
 }

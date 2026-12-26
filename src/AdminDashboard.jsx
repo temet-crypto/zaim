@@ -2,12 +2,17 @@ import { useState, useEffect, useCallback } from "react";
 import { T, F } from "./styles/maxpain.js";
 
 // Ops panel, reachable by five taps on the version line in Settings. Strictly
-// read plus two levers: seal every wallet, and read the escrow seed for backup.
+// read plus one lever: seal every wallet. The escrow seed is read on the box.
 // There are no accounts to administer; the seed is the account.
 
 const API = "/api";
 const ADMIN_TOKEN_KEY = "zaim_admin_token";
 const TABS = ["Stats", "Vaults", "Sessions", "Escrow"];
+
+// Every pool the escrow can hold confirmed money in. Ironwood is where new
+// shielded funds land, so leaving it out showed a funded escrow as empty.
+const held = (b) => ["ironwood", "orchard", "sapling", "transparent"]
+  .reduce((n, pool) => n + (Number((b || {})[`confirmed_${pool}_balance`]) || 0), 0);
 
 export default function AdminDashboard({ onExit }) {
   const [token, setToken] = useState(() => localStorage.getItem(ADMIN_TOKEN_KEY) || "");
@@ -19,8 +24,8 @@ export default function AdminDashboard({ onExit }) {
   const [vaults, setVaults] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [escrow, setEscrow] = useState(null);
-  const [seed, setSeed] = useState("");
   const [msg, setMsg] = useState("");
+  const [sure, setSure] = useState(false);   // second press on Seal all
 
   const headers = { "X-Admin-Token": token };
   const say = (m) => { setMsg(m); setTimeout(() => setMsg(""), 3000); };
@@ -34,7 +39,7 @@ export default function AdminDashboard({ onExit }) {
     setAuthError("");
     const r = await fetch(`${API}/admin/stats`, { headers: { "X-Admin-Token": input } });
     if (r.ok) { setToken(input); localStorage.setItem(ADMIN_TOKEN_KEY, input); setAuthed(true); }
-    else setAuthError("Invalid admin password.");
+    else setAuthError(r.status === 403 || r.status === 401 ? "Wrong password" : "ZAIM is not answering right now");
   };
 
   useEffect(() => { if (token) fetch(`${API}/admin/stats`, { headers }).then(r => { if (r.ok) setAuthed(true); }); }, []);
@@ -47,53 +52,49 @@ export default function AdminDashboard({ onExit }) {
   }, [authed, tab]);
 
   const sealAll = async () => {
-    if (!window.confirm("Seal every open wallet and drop all sessions? Every user signs in again with their seed.")) return;
+    if (!sure) { setSure(true); return; }
+    setSure(false);
     const r = await fetch(`${API}/admin/seal_all`, { method: "POST", headers });
     if (r.ok) { const d = await r.json(); say(`Sealed ${d.sealed.length}, plaintext left ${d.left_plaintext.length}`); fetchStats(); }
     else say("Seal failed");
   };
-  const revealSeed = async () => {
-    if (seed) { setSeed(""); return; }
-    if (!window.confirm("Show the escrow seed on screen? Anyone who reads it controls every vaulted coin.")) return;
-    const r = await fetch(`${API}/admin/escrow?reveal_seed=true`, { headers });
-    if (r.ok) { const d = await r.json(); setSeed(d.seed || d.seed_error || "unavailable"); }
-  };
+  // The escrow seed is not served over the network, on purpose (see the route
+  // in api/main.py). It is read on the box, once, and written down offline.
   const logout = () => { localStorage.removeItem(ADMIN_TOKEN_KEY); setToken(""); setAuthed(false); setInput(""); };
 
   if (!authed) return (
     <div className="mp-scroll">
       <div className="mp-band-blue" style={{ padding: "36px 16px", borderBottom: `2px solid ${T.black}` }}>
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 52, lineHeight: .95, letterSpacing: -2, color: T.white, textTransform: "uppercase" }}>ZAIM<br />ADMIN</div>
-        <div style={{ fontFamily: F.mono, fontSize: 11, letterSpacing: 2, color: T.white, marginTop: 10, textTransform: "uppercase" }}>Restricted Access</div>
       </div>
       <div className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="mp-lbl-sm">ADMIN PASSWORD</div>
         <input className="mp-input" type="password" placeholder="Password" value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && tryAuth()} />
-        {authError && <div style={{ fontFamily: F.mono, fontSize: 12, color: T.red, textTransform: "uppercase" }}>{authError}</div>}
+        {authError && <div className="mp-err" role="alert">{authError}</div>}
         <button className="mp-btn" onClick={tryAuth}>ENTER</button>
-        {onExit && <button className="mp-link" onClick={onExit}>← BACK TO APP</button>}
+        {onExit && <button className="mp-btn ghost" onClick={onExit}>BACK</button>}
       </div>
     </div>
   );
 
   const StatCell = ({ label, value }) => (
-    <div className="mp-cell"><div className="mp-cell-key">{label}</div><div className="mp-cell-val" style={{ fontSize: 40 }}>{value ?? "···"}</div></div>
+    <div className="mp-cell"><div className="mp-cell-key">{label}</div><div className="mp-cell-val" style={{ fontSize: 32, overflowWrap: "anywhere" }}>{value ?? ""}</div></div>
   );
-  const fmtT = (ts) => ts ? new Date(ts * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "···";
+  const fmtT = (ts) => ts ? new Date(ts * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "no time";
 
   return (
     <div className="mp-scroll">
       <div className="mp-head" style={{ position: "static" }}>
         <div className="mp-title">Admin</div>
         <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
-          {msg && <span style={{ fontFamily: F.mono, fontSize: 10, color: T.teal, textTransform: "uppercase" }}>{msg}</span>}
-          <button className="mp-link" onClick={logout}>LOGOUT</button>
-          {onExit && <button className="mp-link" onClick={onExit} style={{ color: T.black }}>EXIT</button>}
+          {msg && <span className="mp-lbl-sm" role="status">{msg}</span>}
+          <button className="mp-link" onClick={logout}>Sign out</button>
+          {onExit && <button className="mp-link" onClick={onExit} style={{ color: T.black }}>Exit</button>}
         </div>
       </div>
-      <div style={{ display: "flex", borderBottom: `2px solid ${T.black}` }}>
-        {TABS.map((t, i) => (
-          <div key={t} onClick={() => setTab(t)} style={{ flex: 1, padding: "12px 0", textAlign: "center", cursor: "pointer", fontFamily: F.mono, fontSize: 10, letterSpacing: 1, textTransform: "uppercase", borderRight: i < TABS.length - 1 ? `2px solid ${T.black}` : "none", background: tab === t ? T.blue : T.off, color: tab === t ? T.white : T.black }}>{t}</div>
+      <div className="mp-tabs" role="tablist">
+        {TABS.map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={`mp-tab sm${tab === t ? " on" : ""}`} onClick={() => setTab(t)}>{t}</button>
         ))}
       </div>
 
@@ -105,15 +106,15 @@ export default function AdminDashboard({ onExit }) {
           <StatCell label="Swaps Open" value={stats.swaps_open} />
         </div>
         <div style={{ padding: 16 }}>
-          <button className="mp-btn danger" onClick={sealAll}>SEAL ALL WALLETS NOW</button>
+          <button className="mp-btn danger" onClick={sealAll} onBlur={() => setSure(false)}>{sure ? "YES, SEAL ALL" : "SEAL ALL"}</button>
         </div>
         <div style={{ padding: "0 16px 16px", textAlign: "center" }}>
-          <span className="mp-lbl-sm">EVERY OPEN WALLET IS ENCRYPTED AND EVERY SESSION DROPPED. FOR MAINTENANCE WINDOWS.</span>
+          <span className="mp-note">{sure ? "Everyone signs in again with their seed" : "Locks every open wallet and signs everyone out"}</span>
         </div>
       </>)}
 
       {tab === "Vaults" && (<>
-        <div className="mp-section">{vaults.length} GEOVAULTS · ALL TIME</div>
+        <div className="mp-section">{vaults.length} Vaults, All Time</div>
         {vaults.length === 0 && <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">No vaults yet.</span></div>}
         {vaults.map(v => (
           <div key={v.id} className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -124,8 +125,8 @@ export default function AdminDashboard({ onExit }) {
               {v.gated && <span className="mp-tag">GATED</span>}
               {v.status === "review" && <span className="mp-tag red">NEEDS A HUMAN</span>}
             </div>
-            <div style={{ fontFamily: F.mono, fontSize: 10 }}>{v.lat.toFixed(4)}, {v.lng.toFixed(4)} · {v.radius}m · {fmtT(v.opens_at)} → {fmtT(v.closes_at)} · {v.attempts} claim attempts</div>
-            <div style={{ fontFamily: F.mono, fontSize: 9, wordBreak: "break-all", opacity: .7 }}>
+            <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.5 }}>{v.lat.toFixed(4)}, {v.lng.toFixed(4)}, within {v.radius} m. {fmtT(v.opens_at)} to {fmtT(v.closes_at)}. {v.attempts} tries</div>
+            <div style={{ fontFamily: F.mono, fontSize: 10, wordBreak: "break-all" }}>
               {v.fund_txid && <>FUND {v.fund_txid}<br /></>}
               {v.claim_txid && <>CLAIM {v.claim_txid}<br /></>}
               {v.refund_txid && <>REFUND {v.refund_txid}</>}
@@ -135,7 +136,7 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Sessions" && (<>
-        <div className="mp-section">{sessions.length} ACTIVE SESSIONS</div>
+        <div className="mp-section">{sessions.length} Sessions</div>
         {sessions.map((s, i) => (
           <div key={i} className="mp-kv">
             <span className="mp-kv-key" style={{ color: T.blue }}>{s.session_id}</span>
@@ -146,24 +147,20 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Escrow" && (<>
-        <div className="mp-section">VAULT ESCROW WALLET</div>
+        <div className="mp-section">Vault Escrow</div>
         {!escrow ? <div className="mp-band"><span className="mp-quip">Loading…</span></div> : (<>
           <div className="mp-grid">
             <StatCell label="Owed To Vaults" value={`${escrow.owed_zec} ZEC`} />
-            <StatCell label="Confirmed Held" value={`${(((escrow.balance || {}).confirmed_orchard_balance || 0) + ((escrow.balance || {}).confirmed_sapling_balance || 0) + ((escrow.balance || {}).confirmed_transparent_balance || 0)) / 1e8} ZEC`} />
+            <StatCell label="Confirmed Held" value={(escrow.balance || {}).error ? "Unread" : `${held(escrow.balance) / 1e8} ZEC`} />
           </div>
           <div className="mp-band mp-band-w">
             <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>ESCROW ADDRESS</div>
-            <div className="mp-mono">{escrow.address || "···"}</div>
+            <div className="mp-mono">{escrow.address || "No address yet"}</div>
             <div className="mp-lbl-sm" style={{ margin: "12px 0 6px", color: T.blue }}>VAULTS BY STATUS</div>
-            <div className="mp-mono">{Object.entries(escrow.vaults || {}).map(([k, n]) => `${k}: ${n}`).join(" · ") || "none"}</div>
+            <div className="mp-mono">{Object.entries(escrow.vaults || {}).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}</div>
           </div>
           <div className="mp-band" style={{ background: T.redTint }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-              <span className="mp-lbl-sm">ESCROW SEED · THE ONLY RECOVERY IF THIS BOX DIES</span>
-              <button className="mp-link" style={{ color: T.signout }} onClick={revealSeed}>{seed ? "HIDE" : "REVEAL"}</button>
-            </div>
-            {seed && <div className="mp-mono" style={{ marginTop: 10, fontSize: 13, lineHeight: 1.8 }}>{seed}</div>}
+            <div className="mp-note">The escrow seed is the only way back if this box dies. It is read on the box, never here</div>
           </div>
         </>)}
       </>)}

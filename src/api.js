@@ -22,17 +22,51 @@ async function handle(r) {
     location.reload();
     throw new Error("Signed out");
   }
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.detail || "Failed");
+  // A server that is down answers with an error page, not JSON, and a dropped
+  // connection answers with nothing. Neither may reach the screen as a parser
+  // error: say what happened in plain words.
+  let d = null;
+  try { d = await r.json(); } catch (e) { d = null; }
+  if (!r.ok) throw new Error(plain(detailOf(d), r.status) || (r.status >= 500 ? DOWN : "That did not work. Try again."));
+  if (d === null) throw new Error(DOWN);
   return d;
 }
 
-export const apiGet = (p) => fetch(`/api${p}`, { headers: headers() }).then(handle);
-export const apiPost = (p, b) => fetch(`/api${p}`, { method: "POST", headers: headers(), body: JSON.stringify(b) }).then(handle);
+const DOWN = "ZAIM is not answering right now. Try again in a minute.";
+const OFFLINE = "Could not reach ZAIM. Check your connection and try again.";
 
-// Read-and-clear the sign-out notice for the auth screen.
-export function takeNotice() {
-  const n = localStorage.getItem(NOTICE_KEY) || "";
-  localStorage.removeItem(NOTICE_KEY);
-  return n;
+// FastAPI sends a string for its own errors and a list for a rejected field.
+function detailOf(d) {
+  const x = d && d.detail;
+  if (!x) return "";
+  if (typeof x === "string") return x;
+  if (Array.isArray(x) && x[0] && x[0].msg) return String(x[0].msg);
+  return "";
 }
+
+// The wallet engine's own words never reach a person. What it means does.
+function plain(text, status) {
+  if (!text) return "";
+  if (text === "Timeout") return "That took too long. Try again in a minute.";
+  if (text === "CLI not found") return DOWN;
+  if (/^CLI error/i.test(text)) {
+    if (/address/i.test(text)) return "That address does not look right. Check it and try again.";
+    if (/memo/i.test(text)) return "That memo is too long or has letters Zcash cannot carry.";
+    return "The wallet could not do that. Try again in a minute.";
+  }
+  if (status === 503 && /engine/i.test(text)) return "The wallet is restarting. Try again in a minute.";
+  // A server not yet updated still sends the resolver's own error after this.
+  if (/^Swap service unreachable/i.test(text)) return "The swap service is not answering right now. Try again in a minute.";
+  return text;
+}
+
+const call = (p, init) => fetch(`/api${p}`, init).catch(() => { throw new Error(OFFLINE); }).then(handle);
+
+export const apiGet = (p) => call(p, { headers: headers() });
+export const apiPost = (p, b) => call(p, { method: "POST", headers: headers(), body: JSON.stringify(b) });
+
+// The sign-out notice for the auth screen: read it when the screen is built,
+// clear it once the screen is up. Doing both in one step lost the notice
+// whenever the screen was built twice before it showed.
+export const readNotice = () => localStorage.getItem(NOTICE_KEY) || "";
+export const clearNotice = () => localStorage.removeItem(NOTICE_KEY);

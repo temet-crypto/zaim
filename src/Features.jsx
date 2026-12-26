@@ -6,26 +6,21 @@ import { useEffect, useState } from "react";
 import { T, F } from "./styles/maxpain.js";
 import { QRCodeSVG } from "qrcode.react";
 import { apiGet } from "./api.js";
-
-const BackArrow = ({ onClick }) => (
-  <button onClick={onClick} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex" }} aria-label="Back">
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M19 12H5M5 12l7-7M5 12l7 7" stroke={T.black} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-  </button>
-);
+import { Head } from "./ui.jsx";
 
 // One feature: numbered blue rule, the highlight visual, one sentence.
 function Feature({ n, name, tag, tagColor, desc, children }) {
   return (
     <>
       <div className="mp-section" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-        <span>{n} · {name}</span>
+        <span>{n} {name}</span>
         {tag && <span style={{ background: tagColor || T.white, color: tagColor ? T.white : T.blue, padding: "2px 7px", letterSpacing: 1 }}>{tag}</span>}
       </div>
       <div style={{ padding: 16, background: T.white, borderBottom: `2px solid ${T.black}` }}>
         <div aria-hidden="true" style={{ border: `2px solid ${T.black}`, background: T.off, overflow: "hidden", pointerEvents: "none", userSelect: "none" }}>
           {children}
         </div>
-        <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.5, marginTop: 12 }}>{desc}</div>
+        <div style={{ fontFamily: F.body, fontSize: 16, lineHeight: 1.45, marginTop: 12 }}>{desc}</div>
       </div>
     </>
   );
@@ -33,7 +28,7 @@ function Feature({ n, name, tag, tagColor, desc, children }) {
 
 // ── the highlight visuals ────────────────────────────────────────────────────
 const Lbl = ({ children, color, style }) => (
-  <div style={{ fontFamily: F.mono, fontSize: 9, letterSpacing: 1.5, textTransform: "uppercase", color: color || T.black, ...style }}>{children}</div>
+  <div style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1.5, textTransform: "uppercase", color: color || T.black, ...style }}>{children}</div>
 );
 const Cell = ({ k, v, color, last }) => (
   <div style={{ padding: "9px 11px", borderRight: last ? "none" : `2px solid ${T.black}`, background: T.white }}>
@@ -51,11 +46,11 @@ const FakeField = ({ k, v, mono = true, dim }) => (
 const WalletVisual = () => (
   <div>
     <div style={{ padding: "13px 12px", borderBottom: `2px solid ${T.black}` }}>
-      <Lbl style={{ marginBottom: 7 }}>Shielded balance · all</Lbl>
+      <Lbl style={{ marginBottom: 7 }}>Your balance</Lbl>
       <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 46, lineHeight: .95, letterSpacing: -1.5 }}>2.4718</div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
         <Lbl>ZEC total</Lbl>
-        <span style={{ fontFamily: F.mono, fontSize: 10 }}>≈ $1,247.03 USD</span>
+        <span style={{ fontFamily: F.mono, fontSize: 10 }}>$1,247.03</span>
       </div>
     </div>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", borderBottom: `2px solid ${T.black}` }}>
@@ -65,7 +60,7 @@ const WalletVisual = () => (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "11px 12px", background: T.white }}>
       <div>
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26, letterSpacing: -.5 }}>$504.31</div>
-        <Lbl style={{ marginTop: 4 }}>Zcash · coingecko</Lbl>
+        <Lbl style={{ marginTop: 4 }}>ZEC price</Lbl>
       </div>
       <div style={{ textAlign: "right" }}>
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 20, color: T.teal, letterSpacing: -.5 }}>+4.62%</div>
@@ -78,9 +73,9 @@ const WalletVisual = () => (
 const SendVisual = () => (
   <div>
     <div style={{ padding: 12, borderBottom: `2px solid ${T.black}` }}>
-      <FakeField k="To address" v="zs1w8q4m0hy7v2xk9d3rp6as5ftu1…" />
-      <FakeField k="Amount · ZEC" v="0.2500" />
-      <FakeField k="Memo · optional" v="Dinner, split four ways" mono={false} />
+      <FakeField k="To" v="zs1w8q4m0hy7v2xk9d3rp6as5ftu1…" />
+      <FakeField k="Amount, ZEC" v="0.2500" />
+      <FakeField k="Memo, optional" v="Dinner, split four ways" mono={false} />
     </div>
     <div style={{ display: "flex" }}>
       <div style={{ flex: 1, padding: "11px 0", textAlign: "center", background: T.black, color: T.off, fontFamily: F.body, fontWeight: 600, fontSize: 12 }}>SEND</div>
@@ -93,13 +88,13 @@ const MessagesVisual = () => (
     <div style={{ display: "flex", justifyContent: "flex-start", marginBottom: 9 }}>
       <div style={{ maxWidth: "84%", padding: "8px 10px", border: `2px solid ${T.black}`, background: T.white }}>
         <div style={{ fontFamily: F.body, fontSize: 12, lineHeight: 1.4 }}>Landed. Same place as last time?</div>
-        <Lbl style={{ marginTop: 4, opacity: .8 }}>Block 2,845,113 · 0.0001 ZEC</Lbl>
+        <Lbl style={{ marginTop: 4, opacity: .8 }}>Dec 12</Lbl>
       </div>
     </div>
     <div style={{ display: "flex", justifyContent: "flex-end" }}>
       <div style={{ maxWidth: "84%", padding: "8px 10px", border: `2px solid ${T.black}`, background: T.blue, color: T.white }}>
         <div style={{ fontFamily: F.body, fontSize: 12, lineHeight: 1.4 }}>Yes. Ten minutes.</div>
-        <Lbl color={T.white} style={{ marginTop: 4, opacity: .8 }}>Pending · 0.0001 ZEC</Lbl>
+        <Lbl color={T.white} style={{ marginTop: 4, opacity: .8 }}>Sending</Lbl>
       </div>
     </div>
   </div>
@@ -114,7 +109,7 @@ const SwapVisual = () => (
     </div>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", borderBottom: `2px solid ${T.black}` }}>
       <Cell k="You send" v="4.0000" />
-      <Cell k="You get ≈" v="1.6214" color={T.teal} last />
+      <Cell k="You get about" v="1.6214" color={T.teal} last />
     </div>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: T.white }}>
       <Cell k="Est time" v="~46s" />
@@ -128,13 +123,13 @@ const GeoVisual = () => (
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 9 }}>
       <div>
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, lineHeight: 1, textTransform: "uppercase" }}>Tokyo Drop</div>
-        <Lbl style={{ marginTop: 4 }}>Shibuya · 35.6620, 139.7038</Lbl>
+        <Lbl style={{ marginTop: 4 }}>35.6620, 139.7038</Lbl>
       </div>
       <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 12, lineHeight: 1, padding: "4px 8px", background: T.teal, color: T.black, textTransform: "uppercase" }}>In range</span>
     </div>
     <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 10, flexWrap: "wrap" }}>
       <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: T.teal, letterSpacing: -.5 }}>0.5000 ZEC</span>
-      <span style={{ fontFamily: F.mono, fontSize: 9 }}>· 50m</span>
+      <span style={{ fontFamily: F.mono, fontSize: 10 }}>within 50 m</span>
       <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 10, lineHeight: 1, padding: "2px 6px", background: T.blue, color: T.white, textTransform: "uppercase" }}>MSG</span>
     </div>
     <div style={{ height: 8, border: `2px solid ${T.black}`, background: T.blueTint, overflow: "hidden", marginBottom: 7 }}>
@@ -157,8 +152,8 @@ const RequestVisual = () => (
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, lineHeight: 1, marginTop: 4 }}>0.2500 ZEC</div>
       </div>
       <div style={{ padding: "9px 11px", background: T.white }}>
-        <Lbl color={T.blue}>zcash: link · fresh address</Lbl>
-        <div style={{ fontFamily: F.mono, fontSize: 9, marginTop: 4, wordBreak: "break-all", opacity: .7 }}>zcash:zs1kq…x2f?amount=0.25</div>
+        <Lbl color={T.blue}>A fresh address each time</Lbl>
+        <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 4, wordBreak: "break-all", opacity: .7 }}>zcash:zs1kq…x2f?amount=0.25</div>
         <span style={{ display: "inline-block", marginTop: 6, fontFamily: F.display, fontWeight: 800, fontSize: 10, padding: "2px 6px", background: T.teal, color: T.black, textTransform: "uppercase" }}>Paid</span>
       </div>
     </div>
@@ -172,21 +167,21 @@ const SyncVisual = () => (
         <div style={{ width: 30, height: 30, background: T.blue, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: F.display, fontWeight: 800, fontSize: 14, flexShrink: 0 }}>{i}</div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: F.body, fontWeight: 700, fontSize: 13 }}>{name}</div>
-          <div style={{ fontFamily: F.mono, fontSize: 9, opacity: .7 }}>{addr}</div>
+          <div style={{ fontFamily: F.mono, fontSize: 10, opacity: .7 }}>{addr}</div>
         </div>
-        <span style={{ fontFamily: F.mono, fontSize: 8, letterSpacing: 1, color: T.teal, textTransform: "uppercase" }}>On chain</span>
+        <span style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1, color: T.teal, textTransform: "uppercase" }}>On chain</span>
       </div>
     ))}
     <div style={{ padding: "8px 11px", background: T.white }}>
-      <Lbl color={T.blue}>Encrypted memos to yourself · 1 transaction</Lbl>
-      <div style={{ fontFamily: F.mono, fontSize: 9, marginTop: 4, opacity: .7 }}>zaim-sync:v1:1/2:1785… · only your seed reads it</div>
+      <Lbl color={T.blue}>Sealed notes to yourself</Lbl>
+      <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 4, opacity: .7 }}>Only your seed reads them</div>
     </div>
   </div>
 );
 
 const SeedVisual = () => (
   <div>
-    {[["Identity", "your seed · no account", T.blue], ["Key storage", "server side · custodial", T.black], ["At rest", "sealed · seed encrypted", T.teal]].map(([k, v, c], i) => (
+    {[["Sign in", "your seed, no account", T.blue], ["Signed in", "server can send", T.black], ["Signed out", "sealed with your seed", T.teal]].map(([k, v, c], i) => (
       <div key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 12px", borderBottom: i < 2 ? `2px solid ${T.black}` : "none", background: T.white }}>
         <Lbl>{k}</Lbl>
         <span style={{ fontFamily: F.mono, fontSize: 11, color: c, textAlign: "right" }}>{v}</span>
@@ -223,9 +218,9 @@ function Claim({ n, head, children }) {
     <div style={{ padding: "13px 16px", background: T.white, borderBottom: `2px solid ${T.black}` }}>
       <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
         <span style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1.5, color: T.blue }}>{n}</span>
-        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 15, letterSpacing: -.2 }}>{head}</span>
+        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 20, letterSpacing: -.2, textTransform: "uppercase" }}>{head}</span>
       </div>
-      <div style={{ fontFamily: F.body, fontSize: 13, lineHeight: 1.55, marginTop: 6 }}>{children}</div>
+      <div style={{ fontFamily: F.body, fontSize: 15, lineHeight: 1.5, marginTop: 6 }}>{children}</div>
     </div>
   );
 }
@@ -255,106 +250,85 @@ export default function FeaturesScreen({ onBack }) {
   }, []);
   return (
     <div className="mp-scroll">
-      <div className="mp-head">
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <BackArrow onClick={onBack} />
-          <div className="mp-title">Features</div>
-        </div>
-        <div className="mp-meta" style={{ color: T.blue }}>ZAIM</div>
-      </div>
-
-      <div className="mp-band">
-        <div className="mp-quip">Everything ZAIM does, one screen at a time. Sample numbers, real screens.</div>
-      </div>
+      <Head title="Features" onBack={onBack} />
 
       <Feature n="01" name="Messages"
-        desc="Each message is a real shielded transaction carrying an encrypted memo, so the chain proves it happened while the words stay between you and the recipient.">
+        desc="Every message is a shielded payment with a note only they can read.">
         <MessagesVisual />
       </Feature>
 
-      <Feature n="02" name="Anonymous AI" tag="LIVE" tagColor={T.teal}
-        desc="Ask an AI a question from a separate account with its own seed. The question is sealed on your device, travels as a shielded transaction, and the answer comes back encrypted to a key only this browser holds.">
+      <Feature n="02" name="Private AI" tag="LIVE" tagColor={T.teal}
+        desc="Ask from a separate account. The question is sealed on your device, and only your browser can open the answer.">
         <AiVisual />
       </Feature>
 
-      <Feature n="03" name="GeoVault" tag="IN TESTING" tagColor={T.red}
-        desc="Park ZEC and a message at a set of coordinates in ZAIM escrow, where only someone inside the radius during your window can release it, and anything nobody claims comes back to you when the window closes.">
+      <Feature n="03" name="Vaults" tag="IN TESTING" tagColor={T.red}
+        desc="Leave ZEC at a place. Whoever gets there in time opens it. If nobody does, it comes back.">
         <GeoVisual />
       </Feature>
 
-      <Feature n="04" name="Cross chain swaps"
-        desc="Trade BTC, ETH, SOL or USDC for ZEC and back through NEAR Intents, with no account and no order book, and cancel any swap you have not funded.">
+      <Feature n="04" name="Swaps"
+        desc="Trade BTC, ETH, SOL or USDC for ZEC and back. No account.">
         <SwapVisual />
       </Feature>
 
-      <Feature n="05" name="Shielded wallet"
-        desc="A single screen for your shielded and transparent balances, the live ZEC price, and every transaction the wallet has seen.">
+      <Feature n="05" name="Wallet"
+        desc="Your balance, the ZEC price and every payment, on one screen.">
         <WalletVisual />
       </Feature>
 
       <Feature n="06" name="Send ZEC"
-        desc="Pay any shielded or unified address, with an optional memo that travels encrypted inside the transaction itself.">
+        desc="Pay any Zcash address, with a note only they can read.">
         <SendVisual />
       </Feature>
 
-      <Feature n="07" name="Payment requests"
-        desc="Ask for an exact amount with a zcash: link and QR that any Zcash wallet can pay, built on a fresh address every time so your invoices cannot be tied together.">
+      <Feature n="07" name="Requests"
+        desc="Ask for an exact amount with a link or a code. A fresh address every time.">
         <RequestVisual />
       </Feature>
 
-      <Feature n="08" name="Chain synced contacts"
-        desc="Your contact book can ride the chain as encrypted memos written to yourself, so a new device with your seed pulls your people with no server copy anywhere.">
+      <Feature n="08" name="Contacts That Follow You"
+        desc="Your contacts ride the chain, sealed. A new device with your seed gets them back.">
         <SyncVisual />
       </Feature>
 
-      <Feature n="09" name="Seed only sign in"
-        desc="There is no username and no password, because your seed phrase is the login, and signing out seals the wallet with a key derived from that same seed.">
+      <Feature n="09" name="Seed Sign In"
+        desc="No name, no password. Your seed is the sign in.">
         <SeedVisual />
       </Feature>
 
       {inscriptions && (
         <Feature n="10" name="Inscriptions" tag="PUBLIC" tagColor={T.red}
-          desc="Write a small file onto Zcash itself and keep it at your own address. Read the warning on the screen first: an inscription is stored in the clear, unlike everything else here, and anyone can read it for as long as the chain exists.">
+          desc="Write a small file onto Zcash, in the open, for good. Anyone can read it.">
           <InscriptionVisual />
         </Feature>
       )}
 
-      <div className="mp-section">THE HONEST PART</div>
+      <div className="mp-section">The Honest Part</div>
       <div className="mp-band mp-band-w">
-        <div className="mp-quip">Read this before you put real money in. It is the part most wallets bury.</div>
+        <div className="mp-quip">Read this before you put real money in.</div>
       </div>
-      <Claim n="01" head="Signed in means you can send">
-        When you sign in, your seed goes to our server and opens your wallet there. That is
-        why you never type it again to send, message or top up. It also means that while you
-        are signed in, this server could move your money. Most wallets do not say that. We do.
+      <Claim n="01" head="Signed in, the server can send">
+        When you sign in, your seed goes to our server and opens your wallet there. So while you are signed in, this server could move your money. Most wallets do not say that.
       </Claim>
       <Claim n="02" head="Signing out locks it">
-        Sign out, or leave the app alone for 30 minutes, and your wallet is locked with a key
-        made from your seed. After that the server cannot open it or move anything until you
-        sign in again.
+        Sign out, or leave it for 30 minutes, and your wallet is locked with a key made from your seed. The open copy is deleted. The server cannot open it again until you sign in.
       </Claim>
-      <Claim n="03" head="Sealed means sealed">
-        When you sign out, or after 30 idle minutes, your wallet is encrypted and the plaintext
-        is deleted. The key comes from your seed, so it arrives with you and leaves with
-        you. Someone who steals the disk gets ciphertext. Be clear on the limit though: anyone
-        who can replay your sign in holds that key, so this protects a stolen disk, not a
-        compromised server.
+      <Claim n="03" head="What the lock does not stop">
+        A stolen disk gives up nothing. A server someone has broken into is a different story: whoever can replay your sign in holds the key.
       </Claim>
-      <Claim n="04" head="You can leave whenever you want">
-        Your seed is a standard Zcash seed. Type it into Zodl, Ywallet or any other Zcash wallet and you get the same funds and the same history. Nothing here is locked to us.
+      <Claim n="04" head="You can leave any time">
+        Your seed is a standard Zcash seed. Any Zcash wallet opens the same money with it.
       </Claim>
-      <Claim n="05" head="The AI tab knows less about you than we do">
-        Questions are sealed in your browser before they reach us, so our server carries
-        ciphertext it cannot read. The relay and the AI provider read the question and
-        never learn who asked. What we can still see is that your account used the AI tab
-        and what it paid, and we would rather say that than let you assume otherwise.
+      <Claim n="05" head="What we see of the AI tab">
+        Questions are sealed in your browser, so our server carries bytes it cannot read. The relay and the AI read the question and never learn who asked. We can still see that your account used AI, and what it paid.
       </Claim>
-      <Claim n="06" head="If you want none of the above">
-        Run ZAIM yourself. The whole thing is public and MIT licensed, and self hosting is documented in the repo, so the only server holding your seed is one you control.
+      <Claim n="06" head="If you want none of this">
+        Run ZAIM yourself. The code is public and MIT licensed, and the repo says how.
       </Claim>
 
       <div style={{ padding: 16 }}>
-        <button className="mp-btn" onClick={onBack}>BACK TO SIGN IN</button>
+        <button className="mp-btn" onClick={onBack}>BACK</button>
       </div>
     </div>
   );

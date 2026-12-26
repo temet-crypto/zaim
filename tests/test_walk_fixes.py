@@ -1,0 +1,151 @@
+"""Faults found by using every screen (the walk, 2026-12-25), pinned here.
+
+Each one was a screen saying something that was not true: a payment that "may
+still go through" after a plan that sent nothing, a request marked paid by
+money that arrived a month earlier, a sell that could be sent twice, a failed
+read shown as an empty wallet."""
+import asyncio
+import os
+import tempfile
+import time
+
+import pytest
+from fastapi import HTTPException
+
+os.environ.setdefault("WALLET_DIR", tempfile.mkdtemp(prefix="zaim-walk-"))
+os.environ.setdefault("ZCASH_CHAIN", "mainnet")
+
+import api.main as m  # noqa: E402
+
+WN = "zw_feedfacefeedface"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def session():
+    os.makedirs(os.path.join(m.WDIR, WN), exist_ok=True)
+    return {"wallet_name": WN}
+
+
+def stub(monkeypatch, answers):
+    """azec answered from a table keyed by command; an Exception value raises."""
+    calls = []
+
+    async def fake(wn, cmd, args=None):
+        calls.append((cmd,) + tuple(args or []))
+        v = answers.get(cmd, {"raw": "ok"})
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+    monkeypatch.setattr(m, "azec", fake)
+    return calls
+
+
+class TestSpends:
+    @pytest.mark.parametrize("cmd,args", [
+        ("quicksend", ["[]"]), ("drain", ["now"]), ("migration", ["start", "ab" * 32]),
+        ("migration", ["step"]), ("quickshield", None), ("drain", None),
+    ])
+    def test_a_send_is_a_spend(self, cmd, args):
+        assert m._spends(cmd, args)
+
+    @pytest.mark.parametrize("cmd,args", [
+        ("drain", ["plan"]), ("migration", ["plan"]), ("migration", ["status"]),
+        ("migration", ["cancel"]), ("balance", None), ("value_transfers", None),
+    ])
+    def test_a_read_or_a_stop_is_not(self, cmd, args):
+        assert not m._spends(cmd, args)
+
+
+class TestRequestPaid:
+    def _one(self, monkeypatch, created, transfers):
+        session()   # the wallet folder has to exist before a request is saved in it
+        m._save_requests(WN, [{"id": "r1", "address": "zs1fresh", "zats": 25_000_000, "zec": 0.25,
+                               "memo": "", "uri": "", "created": created, "paid": False, "txid": ""}])
+        stub(monkeypatch, {"value_transfers": transfers})
+        return run(m.request_list(session()))["requests"][0]
+
+    def test_old_money_of_the_same_amount_does_not_pay_a_new_request(self, monkeypatch):
+        now = time.time()
+        old = [{"kind": "received", "value": 25_000_000, "txid": "a" * 64, "datetime": now - 30 * 86400}]
+        assert self._one(monkeypatch, now, old)["paid"] is False
+
+    def test_a_transfer_after_the_request_pays_it(self, monkeypatch):
+        now = time.time()
+        new = [{"kind": "received", "value": 25_000_000, "txid": "b" * 64, "datetime": now + 120}]
+        r = self._one(monkeypatch, now, new)
+        assert r["paid"] is True and r["txid"] == "b" * 64
+
+    def test_the_request_address_pays_it_whatever_the_time(self, monkeypatch):
+        now = time.time()
+        hit = [{"kind": "received", "value": 1, "txid": "c" * 64, "datetime": now - 86400,
+                "recipient_address": "zs1fresh"}]
+        assert self._one(monkeypatch, now, hit)["paid"] is True
+
+    def test_one_transfer_pays_one_request(self, monkeypatch):
+        now = time.time()
+        session()
+        base = {"address": "", "zats": 5_000_000, "zec": 0.05, "memo": "", "uri": "", "paid": False, "txid": ""}
+        m._save_requests(WN, [dict(base, id="newer", created=now - 10), dict(base, id="older", created=now - 100)])
+        stub(monkeypatch, {"value_transfers": [
+            {"kind": "received", "value": 5_000_000, "txid": "d" * 64, "datetime": now}]})
+        got = {r["id"]: r["paid"] for r in run(m.request_list(session()))["requests"]}
+        assert got == {"older": True, "newer": False}
+
+
+class TestFailedReads:
+    def test_transactions_say_when_the_read_failed(self, monkeypatch):
+        m.wallet_cache.pop(WN, None)
+        stub(monkeypatch, {"value_transfers": HTTPException(504, detail="Timeout")})
+        assert run(m.get_transactions(session())) == {"transactions": [], "unread": True}
+
+    def test_messages_say_when_the_read_failed(self, monkeypatch):
+        stub(monkeypatch, {"value_transfers": HTTPException(504, detail="Timeout")})
+        assert run(m.get_messages(session()))["unread"] is True
+
+    def test_migration_status_does_not_call_a_failed_read_done(self, monkeypatch):
+        stub(monkeypatch, {"balance": HTTPException(504, detail="Timeout")})
+        out = run(m.migration_status(session()))
+        assert out["needed"] is False and "error" in out
+
+
+class TestMessages:
+    def test_vault_and_sync_notes_are_not_conversation(self, monkeypatch):
+        stub(monkeypatch, {"value_transfers": [
+            {"kind": "received", "value": 10_000, "txid": "1" * 64, "memos": ["hello\nReply-to: zs1maraquillmaraquillmaraquill"], "status": "confirmed"},
+            {"kind": "received", "value": 2_000_000, "txid": "2" * 64, "memos": ["ZAIM vault returned: Rooftop Gift"]},
+            {"kind": "received", "value": 2_000_000, "txid": "3" * 64, "memos": ["ZAIM vault: You found it"]},
+            {"kind": "sent", "value": 5_000_000, "txid": "4" * 64, "memos": ["zaim-vault:abc123"]},
+            {"kind": "memo-to-self", "value": 10_000, "txid": "5" * 64, "memos": ["zaim-sync:v1:1/1:1:abc"]},
+        ]})
+        got = run(m.get_messages(session()))["messages"]
+        assert [x["memo"] for x in got] == ["hello"]
+        assert got[0]["from"] == "zs1maraquillmaraquillmaraquill" and got[0]["status"] == "confirmed"
+
+
+class TestSellSwap:
+    def _swap(self):
+        m.swaps["s1"] = {"id": "s1", "user_id": WN, "direction": "sell", "status": "READY_TO_SEND",
+                         "amount_units": "10000000", "deposit_address": "t1deposit", "quote": {}}
+        return m.SwapExecuteReq(swap_id="s1")
+
+    def test_an_unsure_send_cannot_be_sent_again(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        stub(monkeypatch, {"quicksend": HTTPException(502, detail=m.OUTCOME_UNKNOWN)})
+        with pytest.raises(HTTPException) as e:
+            run(m.swap_execute(self._swap(), session()))
+        assert e.value.status_code == 502
+        assert m.swaps["s1"]["status"] == "DEPOSIT_SENT" and m.swaps["s1"]["unsure"] is True
+        with pytest.raises(HTTPException) as again:
+            run(m.swap_execute(m.SwapExecuteReq(swap_id="s1"), session()))
+        assert again.value.status_code == 409
+
+    def test_a_send_that_plainly_failed_can_be_tried_again(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        stub(monkeypatch, {"quicksend": HTTPException(400, detail="Not enough ZEC for this amount plus the network fee")})
+        with pytest.raises(HTTPException):
+            run(m.swap_execute(self._swap(), session()))
+        assert m.swaps["s1"]["status"] == "READY_TO_SEND"

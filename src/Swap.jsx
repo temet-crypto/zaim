@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { T, F } from "./styles/maxpain.js";
 import { apiGet, apiPost } from "./api.js";
+import { Head, Chevron, Err, CopyLink } from "./ui.jsx";
 
 // ZAIM ⇄ the world — cross-chain swaps via NEAR Intents (1Click API).
 // BUY:  pick an asset, get a quote, send the asset to a one-time deposit
@@ -19,52 +20,41 @@ const ASSETS = [
   { key: "USDC", label: "USDC", chain: "solana" },
 ];
 
-const STATUS_META = {
-  AWAITING_DEPOSIT: { color: T.blue, text: "waiting for your deposit" },
-  PENDING_DEPOSIT: { color: T.blue, text: "waiting for your deposit" },
-  KNOWN_DEPOSIT_TX: { color: T.blue, text: "deposit seen · confirming" },
-  INCOMPLETE_DEPOSIT: { color: T.red, text: "deposit was less than quoted" },
-  READY_TO_SEND: { color: T.black, text: "ready · confirm to send" },
-  DEPOSIT_SENT: { color: T.blue, text: "zec broadcast · swapping" },
-  PROCESSING: { color: T.blue, text: "swapping" },
-  SUCCESS: { color: T.teal, text: "swap complete" },
-  REFUNDED: { color: T.red, text: "refunded" },
-  FAILED: { color: T.red, text: "failed" },
-  EXPIRED: { color: T.red, text: "quote expired" },
-  CANCELLED: { color: T.black, text: "cancelled · nothing moved" },
+// What each state means to the person waiting, and how far along it is. The
+// service's own codes (AWAITING_DEPOSIT and the rest) never reach the screen.
+const STATUS = {
+  AWAITING_DEPOSIT: { step: 0, text: "Waiting for your payment" },
+  PENDING_DEPOSIT: { step: 0, text: "Waiting for your payment" },
+  READY_TO_SEND: { step: 0, text: "Ready to send" },
+  KNOWN_DEPOSIT_TX: { step: 1, text: "Payment seen" },
+  DEPOSIT_SENT: { step: 1, text: "ZEC sent" },
+  PROCESSING: { step: 2, text: "Swapping" },
+  SUCCESS: { step: 3, text: "Done", good: true },
+  INCOMPLETE_DEPOSIT: { step: 1, text: "Payment was too small", bad: true },
+  REFUNDED: { step: 3, text: "Refunded", bad: true },
+  FAILED: { step: 3, text: "Failed", bad: true },
+  EXPIRED: { step: 3, text: "Quote ran out", bad: true },
+  CANCELLED: { step: 3, text: "Cancelled" },
 };
+const said = (status) => STATUS[status] || { step: 0, text: String(status || "").toLowerCase().replace(/_/g, " ") };
 
 const TERMINAL = ["SUCCESS", "REFUNDED", "FAILED", "EXPIRED", "CANCELLED"];
+const UNPAID = ["AWAITING_DEPOSIT", "PENDING_DEPOSIT"];
+const HISTORY_FIRST = 5;
 
-const Back = ({ onClick }) => (
-  <button onClick={onClick} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex" }} aria-label="Back">
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M19 12H5M5 12l7-7M5 12l7 7" stroke={T.black} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-  </button>
-);
-
-const Err = ({ msg }) => msg ? (
-  <div style={{ fontFamily: F.mono, fontSize: 12, color: T.red, textTransform: "uppercase", letterSpacing: 0.5 }}>{msg}</div>
-) : null;
-
-function StatusBand({ status }) {
-  const meta = STATUS_META[status] || { color: T.black, text: (status || "").toLowerCase() };
-  const dark = meta.color === T.black || meta.color === T.blue || meta.color === T.red;
+// Three boxes that fill as the swap moves: paid, swapping, delivered. One
+// look tells where it is; the word beside them says it.
+function Progress({ status }) {
+  const s = said(status);
+  const color = s.bad ? T.red : s.good ? T.teal : T.blue;
   return (
-    <div style={{ padding: "12px 16px", background: meta.color, color: dark ? T.white : T.black, borderBottom: `2px solid ${T.black}`, fontFamily: F.mono, fontSize: 11, letterSpacing: 2, textTransform: "uppercase" }}>
-      {status} · {meta.text}
-    </div>
-  );
-}
-
-function QuotePanel({ quote }) {
-  return (
-    <div className="mp-grid">
-      <div className="mp-cell"><div className="mp-cell-key">YOU SEND</div><div className="mp-cell-val" style={{ fontSize: 17 }}>{quote.amount_in}</div></div>
-      <div className="mp-cell"><div className="mp-cell-key">YOU GET ≈</div><div className="mp-cell-val" style={{ fontSize: 17, color: T.teal }}>{quote.amount_out}</div></div>
-      <div className="mp-cell"><div className="mp-cell-key">IN · USD</div><div className="mp-cell-val" style={{ fontSize: 15 }}>${Number(quote.amount_in_usd || 0).toFixed(2)}</div></div>
-      <div className="mp-cell"><div className="mp-cell-key">OUT · USD</div><div className="mp-cell-val" style={{ fontSize: 15 }}>${Number(quote.amount_out_usd || 0).toFixed(2)}</div></div>
-      <div className="mp-cell"><div className="mp-cell-key">EST TIME</div><div className="mp-cell-val" style={{ fontSize: 15 }}>{quote.time_estimate_sec ? `~${quote.time_estimate_sec}s` : "···"}</div></div>
-      <div className="mp-cell"><div className="mp-cell-key">SLIPPAGE</div><div className="mp-cell-val" style={{ fontSize: 15 }}>1%</div></div>
+    <div style={{ padding: "14px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
+      <div style={{ display: "flex", gap: 6 }} aria-hidden="true">
+        {[1, 2, 3].map(n => (
+          <div key={n} style={{ flex: 1, height: 12, border: `2px solid ${T.black}`, background: s.step >= n ? color : "transparent" }} />
+        ))}
+      </div>
+      <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, textTransform: "uppercase", marginTop: 10, color: s.bad ? T.red : T.black }}>{s.text}</div>
     </div>
   );
 }
@@ -78,10 +68,9 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
   const [quote, setQuote] = useState(null);      // dry quote view
   const [swap, setSwap] = useState(null);        // live swap record
   const [history, setHistory] = useState([]);
+  const [showAll, setShowAll] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
-  const [copiedAmt, setCopiedAmt] = useState(false);
   const pollRef = useRef(null);
 
   const chain = ASSETS.find(a => a.key === asset)?.chain || "";
@@ -107,42 +96,42 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
     return () => clearInterval(pollRef.current);
   }, [swap, loadHistory]);
 
-  const reset = () => { setQuote(null); setSwap(null); setError(""); };
+  const reset = () => { setQuote(null); setSwap(null); setError(""); loadHistory(); };
+
+  const ask = (dry) => api.post("/swap/quote", {
+    direction: mode, asset, amount: String(amount),
+    refund_address: refundAddr.trim(), recipient_address: destAddr.trim(), dry,
+  });
 
   const getQuote = async () => {
     setError("");
-    if (!amount || parseFloat(amount) <= 0) return setError("Enter an amount");
-    if (mode === "buy" && !refundAddr.trim()) return setError(`Enter your ${chain} refund address`);
-    if (mode === "sell" && !destAddr.trim()) return setError(`Enter the ${chain} address that receives ${asset}`);
+    if (!amount || !(parseFloat(amount) > 0)) return setError("Enter an amount");
+    if (mode === "buy" && !refundAddr.trim()) return setError(`Enter your ${chain} address`);
+    if (mode === "sell" && !destAddr.trim()) return setError(`Enter the ${chain} address to pay`);
     setLoading(true);
-    try {
-      const r = await api.post("/swap/quote", {
-        direction: mode, asset, amount: String(amount),
-        refund_address: refundAddr.trim(), recipient_address: destAddr.trim(), dry: true,
-      });
-      setQuote(r.quote);
-    } catch (e) { setError(e.message); }
+    try { setQuote((await ask(true)).quote); } catch (e) { setError(e.message); }
     setLoading(false);
   };
 
   const confirm = async () => {
     setError(""); setLoading(true);
-    try {
-      const r = await api.post("/swap/quote", {
-        direction: mode, asset, amount: String(amount),
-        refund_address: refundAddr.trim(), recipient_address: destAddr.trim(), dry: false,
-      });
-      setSwap(r.swap); setQuote(null); loadHistory();
-    } catch (e) { setError(e.message); }
+    try { const r = await ask(false); setSwap(r.swap); setQuote(null); loadHistory(); }
+    catch (e) { setError(e.message); }
     setLoading(false);
   };
 
+  // A send that failed in a way that may still have gone out comes back as an
+  // error AND changes the swap on the server, so the swap is read again either
+  // way: the send button must not survive a send that might have happened.
   const execute = async () => {
     setError(""); setLoading(true);
     try {
       const r = await api.post("/swap/execute", { swap_id: swap.id });
       setSwap(r.swap);
-    } catch (e) { setError(e.message); }
+    } catch (e) {
+      setError(e.message);
+      try { const r = await api.get(`/swap/status/${swap.id}`); if (r.swap) setSwap(r.swap); } catch (e2) { }
+    }
     setLoading(false);
   };
 
@@ -151,101 +140,107 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
     try {
       const r = await api.post("/swap/cancel", { swap_id: swap.id });
       setSwap(r.swap); loadHistory();
-    } catch (e) { setError(e.message); }
+    } catch (e) {
+      setError(e.message);
+      try { const r = await api.get(`/swap/status/${swap.id}`); if (r.swap) setSwap(r.swap); } catch (e2) { }
+    }
     setLoading(false);
-  };
-
-  const copyDeposit = () => {
-    navigator.clipboard?.writeText(swap.deposit_address);
-    setCopied(true); setTimeout(() => setCopied(false), 1600);
   };
 
   // ── active swap view ──────────────────────────────────────────────────────
   if (swap) {
     const q = swap.quote || {};
     const terminal = TERMINAL.includes(swap.status);
+    const unpaid = UNPAID.includes(swap.status);
     const minsLeft = q.deadline ? Math.max(0, Math.round((new Date(q.deadline).getTime() - Date.now()) / 60000)) : null;
+    const buy = swap.direction === "buy";
     return (
       <div className="mp-scroll">
-        <div className="mp-head"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Back onClick={() => { reset(); onBack(); }} /><div className="mp-title">Swap</div></div></div>
-        <StatusBand status={swap.status} />
+        <Head title="Swap" onBack={reset} />
+        <Progress status={swap.status} />
 
-        {swap.direction === "buy" && !terminal && (
+        {buy && unpaid && (
           <>
             <div className="mp-band mp-band-w">
-              <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>SEND EXACTLY</div>
-              <div className="mp-big" style={{ fontSize: 34 }}>{q.amount_in} {swap.asset}</div>
-              <button className="mp-link" style={{ marginTop: 8 }} onClick={() => { navigator.clipboard?.writeText(String(q.amount_in)); setCopiedAmt(true); setTimeout(() => setCopiedAmt(false), 1600); }}>{copiedAmt ? "COPIED" : "TAP TO COPY AMOUNT"}</button>
-              <div className="mp-lbl-sm" style={{ marginTop: 10 }}>ON {swap.chain} · ONE PAYMENT · SEND LESS AND IT STALLS · YOU GET ≈ {q.amount_out} ZEC</div>
-            </div>
-            <div className="mp-band mp-band-w" style={{ textAlign: "center" }}>
-              <div style={{ display: "inline-block", padding: 10, border: `2px solid ${T.black}`, background: T.white }}>
-                <QRCodeSVG value={swap.deposit_address} size={168} />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="mp-lbl-sm" style={{ color: T.blue }}>Send exactly, on {swap.chain}</span>
+                <CopyLink text={String(q.amount_in)} />
               </div>
-              <div className="mp-mono" style={{ marginTop: 12, wordBreak: "break-all", fontSize: 12 }}>{swap.deposit_address}</div>
-              <button className="mp-link" style={{ marginTop: 8 }} onClick={copyDeposit}>{copied ? "COPIED" : "TAP TO COPY ADDRESS"}</button>
+              <div className="mp-big" style={{ fontSize: 40, marginTop: 6 }}>{q.amount_in} {swap.asset}</div>
+              <div className="mp-note" style={{ marginTop: 10 }}>You get about {q.amount_out} ZEC</div>
+            </div>
+            <div className="mp-band mp-band-w" style={{ textAlign: "center", paddingTop: 22, paddingBottom: 20 }}>
+              <div style={{ display: "inline-block", padding: 10, border: `2px solid ${T.black}`, background: T.white, lineHeight: 0 }}>
+                <QRCodeSVG value={swap.deposit_address} size={180} />
+              </div>
+              <div className="mp-mono" style={{ marginTop: 14, textAlign: "left" }}>{swap.deposit_address}</div>
+              <div style={{ marginTop: 14 }}><CopyLink text={swap.deposit_address} label="Copy address" /></div>
             </div>
             <div className="mp-band">
-              <div className="mp-quip">Send from any wallet you control. This quote expires in {minsLeft == null ? "a few" : minsLeft} min. An unpaid quote simply lapses, and a late deposit refunds to your address.</div>
+              <div className="mp-note">One payment, the full amount.{minsLeft != null ? ` ${minsLeft} min left.` : ""} Pay late and it comes back to you</div>
+            </div>
+            <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+              <Err msg={error} />
+              <button className="mp-btn ghost" onClick={cancelSwap} disabled={loading}>{loading ? "CANCELLING…" : "CANCEL SWAP"}</button>
             </div>
           </>
         )}
 
-        {swap.direction === "sell" && swap.status === "READY_TO_SEND" && (
+        {buy && !unpaid && !terminal && (
+          <div className="mp-band">
+            <div className="mp-quip">We saw your payment. About {q.amount_out} ZEC is on its way.</div>
+          </div>
+        )}
+
+        {!buy && swap.status === "READY_TO_SEND" && (
           <>
             <div className="mp-band mp-band-w">
-              <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>YOU ARE SENDING</div>
-              <div className="mp-big" style={{ fontSize: 34 }}>{q.amount_in} ZEC</div>
-              <div className="mp-lbl-sm" style={{ marginTop: 8 }}>YOU GET ≈ {q.amount_out} {swap.asset} AT</div>
-              <div className="mp-mono" style={{ marginTop: 6, wordBreak: "break-all", fontSize: 12 }}>{swap.recipient}</div>
+              <div className="mp-lbl-sm" style={{ color: T.blue }}>You send</div>
+              <div className="mp-big" style={{ fontSize: 40, marginTop: 6 }}>{q.amount_in} ZEC</div>
+              <div className="mp-note" style={{ marginTop: 12 }}>About {q.amount_out} {swap.asset} goes to</div>
+              <div className="mp-mono" style={{ marginTop: 6 }}>{swap.recipient}</div>
             </div>
             <div className="mp-band" style={{ background: T.signout }}>
-              <div style={{ fontFamily: F.mono, fontSize: 11, letterSpacing: 1, color: T.white, textTransform: "uppercase" }}>⚠ this sends real zec. it cannot be undone.</div>
+              <div className="mp-note" style={{ color: T.white }}>This sends real ZEC. It cannot be undone</div>
             </div>
-            <Err msg={error} />
             <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-              <button className="mp-btn" onClick={execute} disabled={loading}>{loading ? "SENDING…" : `SEND ${q.amount_in} ZEC NOW`}</button>
-              <button className="mp-btn ghost" onClick={cancelSwap} disabled={loading}>CANCEL THIS SWAP</button>
+              <Err msg={error} />
+              <button className="mp-btn" onClick={execute} disabled={loading}>{loading ? "SENDING…" : "SEND NOW"}</button>
+              <button className="mp-btn ghost" onClick={cancelSwap} disabled={loading}>CANCEL SWAP</button>
             </div>
           </>
         )}
 
-        {swap.direction === "sell" && swap.status !== "READY_TO_SEND" && !terminal && (
+        {!buy && swap.status !== "READY_TO_SEND" && !terminal && (
           <div className="mp-band">
-            <div className="mp-quip">ZEC is on its way to the swap. This usually takes a couple of minutes.</div>
-            {swap.txid && <div className="mp-mono" style={{ marginTop: 10, fontSize: 11, wordBreak: "break-all" }}>tx {swap.txid}</div>}
+            {swap.unsure ? (
+              <div className="mp-quip">Your ZEC may have left. Do not send again. This settles by itself: the swap goes through, or the quote runs out and nothing moved.</div>
+            ) : (
+              <div className="mp-quip">Your ZEC is on its way to the swap. A couple of minutes, most days.</div>
+            )}
+            {error && <div style={{ marginTop: 12 }}><Err msg={error} /></div>}
+            {swap.txid && <><div className="mp-lbl-sm" style={{ color: T.blue, marginTop: 14 }}>Transaction</div><div className="mp-mono" style={{ marginTop: 4, fontSize: 11 }}>{swap.txid}</div></>}
           </div>
         )}
 
         {terminal && (
           <>
             <div className="mp-band mp-band-w">
-              <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>RESULT</div>
               {swap.status === "SUCCESS" ? (
                 <>
-                  <div className="mp-big" style={{ fontSize: 34, color: T.teal }}>
-                    {(swap.details && swap.details.amount_out) || q.amount_out} {swap.direction === "buy" ? "ZEC" : swap.asset}
+                  <div className="mp-lbl-sm" style={{ color: T.blue }}>Delivered</div>
+                  <div className="mp-big" style={{ fontSize: 40, color: T.teal, marginTop: 6, overflowWrap: "anywhere" }}>
+                    {(swap.details && swap.details.amount_out) || q.amount_out} {buy ? "ZEC" : swap.asset}
                   </div>
-                  <div className="mp-lbl-sm" style={{ marginTop: 8 }}>DELIVERED</div>
-                  {swap.details?.dest_tx && <div className="mp-mono" style={{ marginTop: 8, fontSize: 11, wordBreak: "break-all" }}>{swap.details.dest_tx}</div>}
+                  {swap.details?.dest_tx && <div className="mp-mono" style={{ marginTop: 12, fontSize: 11 }}>{swap.details.dest_tx}</div>}
                 </>
               ) : (
                 <div className="mp-quip">
-                  {swap.status === "CANCELLED" ? "Cancelled. Nothing moved." : swap.status === "REFUNDED" ? "The swap did not complete. Funds were returned to the refund address." : "The swap did not complete. Nothing further will move."}
+                  {swap.status === "CANCELLED" ? "Nothing moved." : swap.status === "REFUNDED" ? "It did not go through. Your money went back where it came from." : swap.status === "EXPIRED" ? "The quote ran out before any payment. Nothing moved." : "It did not go through. Nothing more will move."}
                 </div>
               )}
             </div>
             <div style={{ padding: 16 }}><button className="mp-btn" onClick={reset}>NEW SWAP</button></div>
-          </>
-        )}
-
-        {!terminal && swap.direction === "buy" && (
-          <>
-            <Err msg={error} />
-            <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-              <button className="mp-btn danger" onClick={cancelSwap} disabled={loading}>{loading ? "…" : "CANCEL THIS SWAP"}</button>
-              <button className="mp-btn ghost" onClick={reset} disabled={loading}>BACK</button>
-            </div>
           </>
         )}
       </div>
@@ -253,52 +248,41 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
   }
 
   // ── quote form ────────────────────────────────────────────────────────────
+  const shown = showAll ? history : history.slice(0, HISTORY_FIRST);
   return (
     <div className="mp-scroll">
-      <div className="mp-head"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Back onClick={onBack} /><div className="mp-title">Swap</div></div></div>
+      <Head title="Swap" onBack={onBack} />
 
-      <div style={{ display: "flex", borderBottom: `2px solid ${T.black}` }}>
-        {["buy", "sell"].map((m, i) => (
-          <div key={m} onClick={() => { setMode(m); setQuote(null); setError(""); }} style={{ flex: 1, padding: "14px 0", textAlign: "center", cursor: "pointer", fontFamily: F.display, fontWeight: 800, fontSize: 18, textTransform: "uppercase", letterSpacing: 0.5, borderRight: i === 0 ? `2px solid ${T.black}` : "none", background: mode === m ? (m === "buy" ? T.teal : T.red) : T.off, color: mode === m ? (m === "buy" ? T.black : T.white) : T.black }}>
+      <div className="mp-tabs" role="tablist">
+        {["buy", "sell"].map((m) => (
+          <button key={m} role="tab" aria-selected={mode === m} className="mp-tab" onClick={() => { setMode(m); setQuote(null); setError(""); }}
+            style={mode === m ? { background: m === "buy" ? T.teal : T.red, color: m === "buy" ? T.black : T.white } : undefined}>
             {m === "buy" ? "Buy ZEC" : "Sell ZEC"}
-          </div>
+          </button>
         ))}
       </div>
 
-      {onAnyCoin && mode === "buy" && (
-        <div className="mp-action" onClick={onAnyCoin}>
-          <div>
-            <div className="mp-action-title">Any coin, any chain</div>
-            <div className="mp-action-sub">30+ CHAINS ON ZAIM SWAP. LANDS HERE AND GETS SHIELDED</div>
-          </div>
-          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22 }}>→</div>
-        </div>
-      )}
-
-      <div className="mp-section">{mode === "buy" ? "PAY WITH" : "RECEIVE"}</div>
-      <div style={{ display: "flex", borderBottom: `2px solid ${T.black}` }}>
-        {ASSETS.map((a, i) => (
-          <div key={a.key} onClick={() => { setAsset(a.key); setQuote(null); }} style={{ flex: 1, padding: "12px 0", textAlign: "center", cursor: "pointer", fontFamily: F.display, fontWeight: 800, fontSize: 15, borderRight: i < ASSETS.length - 1 ? `2px solid ${T.black}` : "none", background: asset === a.key ? T.blue : T.off, color: asset === a.key ? T.white : T.black }}>
-            {a.label}
-          </div>
+      <div className="mp-tabs" role="radiogroup" aria-label={mode === "buy" ? "Pay with" : "Get paid in"}>
+        {ASSETS.map((a) => (
+          <button key={a.key} role="radio" aria-checked={asset === a.key} className={`mp-tab sm${asset === a.key ? " on" : ""}`} onClick={() => { setAsset(a.key); setQuote(null); }}>{a.label}</button>
         ))}
       </div>
 
       <div className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div>
-          <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{mode === "buy" ? `AMOUNT · ${asset}` : "AMOUNT · ZEC"}</div>
-          <input className="mp-input" type="number" value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); }} placeholder="0.00" />
-        </div>
+        <label>
+          <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{mode === "buy" ? `You pay, ${asset}` : "You sell, ZEC"}</div>
+          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); setError(""); }} placeholder="0.00" style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26 }} />
+        </label>
         {mode === "buy" ? (
-          <div>
-            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>YOUR {chain.toUpperCase()} REFUND ADDRESS</div>
-            <input className="mp-input" value={refundAddr} onChange={e => { setRefundAddr(e.target.value); setQuote(null); }} placeholder={`The ${chain} wallet you are paying from`} />
-          </div>
+          <label>
+            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Your {chain} address, for refunds</div>
+            <input className="mp-input" value={refundAddr} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => { setRefundAddr(e.target.value); setQuote(null); setError(""); }} placeholder="The wallet you pay from" />
+          </label>
         ) : (
-          <div>
-            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{asset} DESTINATION · {chain.toUpperCase()}</div>
-            <input className="mp-input" value={destAddr} onChange={e => { setDestAddr(e.target.value); setQuote(null); }} placeholder={`Where your ${asset} should arrive`} />
-          </div>
+          <label>
+            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{chain} address to pay</div>
+            <input className="mp-input" value={destAddr} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => { setDestAddr(e.target.value); setQuote(null); setError(""); }} placeholder={`Where your ${asset} goes`} />
+          </label>
         )}
         <Err msg={error} />
         {!quote && <button className="mp-btn" onClick={getQuote} disabled={loading}>{loading ? "PRICING…" : "GET QUOTE"}</button>}
@@ -306,33 +290,47 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
 
       {quote && (
         <>
-          <div className="mp-section">QUOTE</div>
-          <QuotePanel quote={quote} />
-          <div className="mp-band">
-            <div className="mp-quip">{mode === "buy" ? "Confirm to lock a deposit address. Rates refresh at confirm." : "Confirm to lock the swap, then approve the send."}</div>
+          <div className="mp-grid" style={{ borderTop: "none" }}>
+            <div className="mp-cell"><div className="mp-cell-key">You {mode === "buy" ? "pay" : "sell"}</div><div className="mp-cell-val" style={{ overflowWrap: "anywhere" }}>{quote.amount_in}</div><div className="mp-lbl-sm" style={{ marginTop: 6 }}>${Number(quote.amount_in_usd || 0).toFixed(2)}</div></div>
+            <div className="mp-cell"><div className="mp-cell-key">You get about</div><div className="mp-cell-val" style={{ color: T.teal, overflowWrap: "anywhere" }}>{quote.amount_out}</div><div className="mp-lbl-sm" style={{ marginTop: 6 }}>${Number(quote.amount_out_usd || 0).toFixed(2)}</div></div>
           </div>
+          <div className="mp-band mp-band-w"><div className="mp-note">{quote.time_estimate_sec ? `About ${quote.time_estimate_sec} seconds. ` : ""}The price can move up to 1%</div></div>
           <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-            <button className="mp-btn" onClick={confirm} disabled={loading}>{loading ? "LOCKING…" : mode === "buy" ? "CONFIRM · GET DEPOSIT ADDRESS" : "CONFIRM SELL"}</button>
-            <button className="mp-btn ghost" onClick={() => setQuote(null)} disabled={loading}>BACK</button>
+            <button className="mp-btn" onClick={confirm} disabled={loading}>{loading ? "LOCKING…" : "CONFIRM"}</button>
           </div>
         </>
       )}
 
+      {onAnyCoin && mode === "buy" && !quote && (
+        <button className="mp-action" style={{ width: "100%", border: "none", borderTop: `2px solid ${T.black}`, borderBottom: `2px solid ${T.black}`, textAlign: "left" }} onClick={onAnyCoin}>
+          <span>
+            <span className="mp-action-title" style={{ display: "block" }}>Any coin, any chain</span>
+            <span className="mp-action-sub" style={{ display: "block" }}>OVER 30 CHAINS ON ZAIM SWAP</span>
+          </span>
+          <Chevron />
+        </button>
+      )}
+
       {history.length > 0 && (
         <>
-          <div className="mp-section">RECENT SWAPS</div>
-          {history.slice(0, 6).map(s => {
-            const meta = STATUS_META[s.status] || { color: T.black };
+          <div className="mp-section">Your Swaps</div>
+          {shown.map(s => {
+            const st = said(s.status);
+            const buy = s.direction === "buy";
             return (
-              <div key={s.id} className="mp-row" style={{ cursor: "pointer" }} onClick={() => { setSwap(s); setError(""); }}>
-                <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: s.direction === "buy" ? T.teal : T.red, color: s.direction === "buy" ? T.black : T.white, fontFamily: F.display, fontWeight: 800, fontSize: 13 }}>{s.direction === "buy" ? "BUY" : "SELL"}</div>
+              <button key={s.id} className="mp-row" onClick={() => { setSwap(s); setError(""); }}>
+                <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: buy ? T.teal : T.red, color: buy ? T.black : T.white, fontFamily: F.display, fontWeight: 800, fontSize: 13, flexShrink: 0 }}>{buy ? "BUY" : "SELL"}</div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontFamily: F.body, fontWeight: 600, fontSize: 14 }}>{(s.quote || {}).amount_in} {s.direction === "buy" ? s.asset : "ZEC"} → {(s.quote || {}).amount_out} {s.direction === "buy" ? "ZEC" : s.asset}</div>
-                  <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 2, textTransform: "uppercase", letterSpacing: 1, color: meta.color === T.off ? T.black : meta.color }}>{s.status}</div>
+                  <div style={{ fontFamily: F.body, fontWeight: 600, fontSize: 15, overflowWrap: "anywhere" }}>{(s.quote || {}).amount_in} {buy ? s.asset : "ZEC"} for {(s.quote || {}).amount_out} {buy ? "ZEC" : s.asset}</div>
+                  <div className="mp-lbl-sm" style={{ marginTop: 3, color: st.bad ? T.red : T.black }}>{st.text}</div>
                 </div>
-              </div>
+                <Chevron />
+              </button>
             );
           })}
+          {!showAll && history.length > HISTORY_FIRST && (
+            <button className="mp-btn ghost" style={{ border: "none", borderBottom: `2px solid ${T.black}` }} onClick={() => setShowAll(true)}>SHOW ALL {history.length}</button>
+          )}
         </>
       )}
       <div style={{ height: 12 }} />

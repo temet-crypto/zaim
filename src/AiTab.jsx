@@ -14,12 +14,9 @@ import { assembleReply, buildRequest, hex, parseReplyMemo, TYPE, MEMO_MAX } from
 import { clearPending, listPending, savePending, saveConversation, listConversations, deleteConversation } from "./ai/store.js";
 import { convHash, newConvSecret, ZERO_CONV } from "./ai/derive.js";
 import { QRCodeSVG } from "qrcode.react";
+import { Err, Toast, useToast, CopyLink } from "./ui.jsx";
 
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
-
-const Lbl = ({ children, style }) => (
-  <div className="mp-lbl-sm" style={style}>{children}</div>
-);
 
 const MAX_CHATS = 3;
 
@@ -84,19 +81,19 @@ export default function AiTab({ aiReady, storeKey }) {
   // The AI account's own shielded address: funding it from any Zcash wallet
   // needs no seed at all, and does not tie it to the ZAIM main wallet.
   const [aiAddr, setAiAddr] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [quoteDown, setQuoteDown] = useState(false);
+  const [asking, setAsking] = useState(false);   // "delete this chat?" in the head
   useEffect(() => {
     if (!topup || aiAddr) return;
     apiPost("/ai/address", {}).then((r) => setAiAddr(r.address || "")).catch(() => {});
   }, [topup, aiAddr]);
-  const [toast, setToast] = useState("");
+  const [toast, say] = useToast(3200);
   const [closed, setClosed] = useState("");   // why the AI account is not usable, if it is not
   const [busy, setBusy] = useState(false);
   const scroller = useRef(null);
 
-  const say = (m) => { setToast(m); setTimeout(() => setToast(""), 2600); };
   const refresh = () => {
-    apiGet("/ai/quote").then(setQuote).catch(() => {});
+    apiGet("/ai/quote").then((q) => { setQuote(q); setQuoteDown(false); }).catch(() => setQuoteDown(true));
     if (aiReady) apiGet("/ai/balance")
       .then((r) => { setBalance(r.balance); setClosed(""); })
       .catch((e) => setClosed(e.message || ""));
@@ -105,10 +102,15 @@ export default function AiTab({ aiReady, storeKey }) {
 
   // Declared before the effects that read them: a const used above its line
   // throws on first render, which blanked this whole tab.
-  const mock = !quote?.relay_configured;
+  // Preview is what the server SAYS it is in. A price that failed to load is
+  // not a preview: calling it one told people nothing left this device when in
+  // truth the service was down.
+  const mock = !!quote && !quote.relay_configured;
   // New shielded funds land in Ironwood since NU6.3; the server sums the pools.
   const spendable = balance?.shielded_balance ?? balance?.spendable_orchard_balance ?? balance?.orchard_balance ?? 0;
   const totalZats = quote?.total_zats ?? 0;
+  const low = !mock && !!quote && balance != null && spendable < totalZats;
+  const blocked = !quote;   // no price yet, or the service is not answering
 
   // Reply poller. Runs off the PERSISTED pending list, not component state, so
   // an answer still lands after a refresh, a crash, or a tab reopened hours
@@ -191,7 +193,7 @@ export default function AiTab({ aiReady, storeKey }) {
         await new Promise((r) => setTimeout(r, 1800));
         set({
           status: "answered",
-          text: `PREVIEW — no relay is deployed yet, so nothing left this device.\n\nYour question was compressed, sealed, and packed into ${memos.length} shielded memo${memos.length > 1 ? "s" : ""} (${memos.reduce((n, m) => n + m.length, 0)} bytes of ${MEMO_MAX * memos.length} capacity). When the relay ships, this exact payload rides a real shielded transaction and the answer comes back encrypted to a key that only this browser holds.`,
+          text: `Preview. Nothing left this device, so no AI read this.\n\nYour question was sealed and packed into ${memos.length} shielded memo${memos.length > 1 ? "s" : ""}. When the AI is switched on, that is what gets sent.`,
         });
       } else {
         if (spendable < totalZats) throw new Error("AI balance too low. Top up first");
@@ -205,12 +207,11 @@ export default function AiTab({ aiReady, storeKey }) {
         const r = await apiPost("/ai/send", { amount_zats: totalZats, memo_chunks_b64: memos.map(b64) });
         mine.status = "confirmed";
         set({ status: "thinking", reqId: reqIdHex });
-        say("Question sent shielded. Waiting for the relay…");
+        refresh();
       }
     } catch (e) {
       mine.status = "failed";
-      set({ status: "failed", text: e.message || "Failed" });
-      say(e.message || "Failed");
+      set({ status: "failed", text: e.message || "That did not send" });
     }
     setBusy(false);
   }
@@ -233,130 +234,147 @@ export default function AiTab({ aiReady, storeKey }) {
     const next = left.length ? left : [freshChat()];
     setChats(next);
     setCurrentId(next[0].id);
-    say("Chat deleted");
+    setAsking(false);
+  };
+  // One way in for the button and the Enter key: nothing happens on an empty
+  // box, a preview answers at once, an empty account goes to top up, and a
+  // real question always shows its price first.
+  const go = () => {
+    if (busy || blocked) return;
+    if (low) return setTopup(true);
+    if (!input.trim()) return;
+    if (mock) return ask();
+    setSheet(true);
   };
 
-  const st = { sending: T.blue, confirmed: T.teal, thinking: T.blue, answered: T.black, failed: T.signout };
+  // A word under a bubble only while something is in flight or went wrong.
+  // "Confirmed" and "Answered" are the normal case and the bubble says them.
+  const STATE = { sending: ["Sending", T.blue], thinking: ["Waiting for the answer", T.blue], failed: ["Did not go through", T.signout] };
+  const usdEach = quote?.total_usd != null ? `$${(Number(quote.total_usd) || 0).toFixed(2)}` : "";
 
   return (
-    <div className="mp-scroll" style={{ display: "flex", flexDirection: "column" }}>
-      <div className="mp-head">
-        <div className="mp-title">AI</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          {mock && <span className="mp-lbl-sm" style={{ color: T.blue }}>PREVIEW</span>}
-          <button className="mp-link" onClick={deleteChat}>DELETE CHAT</button>
+    <div className="mp-fill">
+      <Toast msg={toast.msg} type={toast.type} />
+      <div className="mp-head" style={{ position: "static" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div className="mp-title">AI</div>
+          {mock && <div className="mp-meta" style={{ color: T.blue }}>Preview</div>}
         </div>
+        {asking ? (
+          <span style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <span className="mp-note">Delete it?</span>
+            <button className="mp-link" style={{ color: T.signout }} onClick={deleteChat}>Yes</button>
+            <button className="mp-link" style={{ color: T.black }} onClick={() => setAsking(false)}>No</button>
+          </span>
+        ) : msgs.length > 0 && <button className="mp-link" onClick={() => setAsking(true)}>Delete chat</button>}
       </div>
 
       {/* saved chats, newest first, up to three */}
-      <div style={{ display: "flex", borderBottom: `2px solid ${T.black}`, background: T.white }}>
-        {chats.map((c) => {
-          const on = c.id === currentId;
-          return (
-            <button key={c.id} onClick={() => setCurrentId(c.id)} title={c.title}
-              style={{ flex: 1, minWidth: 0, padding: "10px 8px", border: "none", borderRight: `2px solid ${T.black}`,
-                background: on ? T.black : T.white, color: on ? T.white : T.black, cursor: "pointer",
-                fontFamily: F.mono, fontSize: 11, letterSpacing: .5, textTransform: "uppercase",
-                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
-              {c.title}
+      {(chats.length > 1 || msgs.length > 0) && (
+        <div className="mp-tabs" style={{ background: T.white }}>
+          {chats.map((c) => {
+            const on = c.id === currentId;
+            return (
+              <button key={c.id} onClick={() => { setCurrentId(c.id); setAsking(false); }} aria-pressed={on}
+                style={{ flex: 1, minWidth: 0, minHeight: 44, padding: "0 10px", border: "none", borderRight: `2px solid ${T.black}`,
+                  background: on ? T.black : T.white, color: on ? T.white : T.black, cursor: "pointer",
+                  fontFamily: F.mono, fontSize: 11, letterSpacing: .5, textTransform: "uppercase",
+                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
+                {c.title}
+              </button>
+            );
+          })}
+          {chats.length < MAX_CHATS && (
+            <button onClick={newChat} aria-label="New chat"
+              style={{ flex: "0 0 52px", minHeight: 44, border: "none", background: T.teal, color: T.black, cursor: "pointer", fontFamily: F.display, fontWeight: 800, fontSize: 22 }}>
+              +
             </button>
-          );
-        })}
-        {chats.length < MAX_CHATS && (
-          <button onClick={newChat}
-            style={{ flex: "0 0 auto", padding: "10px 12px", border: "none", background: T.teal, color: T.black,
-              cursor: "pointer", fontFamily: F.mono, fontSize: 11, letterSpacing: .5 }}>
-            + NEW
-          </button>
-        )}
-      </div>
-
-      {closed && (
-        <div className="mp-band" style={{ background: T.red, color: T.white, fontFamily: F.body, fontSize: 14, lineHeight: 1.5 }}>{closed}</div>
+          )}
+        </div>
       )}
 
+      {closed && <div className="mp-band" style={{ background: T.redTint }}><Err msg={closed} /></div>}
+      {quoteDown && !quote && !closed && <div className="mp-band" style={{ background: T.redTint }}><Err msg="The AI is not answering right now. Try again in a minute" /></div>}
+
       {/* balance strip */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
         <div>
-          <Lbl>AI ACCOUNT</Lbl>
-          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 20 }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 12 }}>ZEC</span></div>
+          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
+          <div className="mp-lbl-sm" style={{ letterSpacing: .5, marginTop: 2 }}>{low ? "Not enough for a question" : usdEach ? `About ${usdEach} a question` : "AI balance"}</div>
         </div>
-        <div style={{ textAlign: "right" }}>
-          <Lbl>PER QUESTION</Lbl>
-          <div style={{ fontFamily: F.mono, fontSize: 13 }}>{quote?.total_usd != null ? `${(totalZats / 1e8).toFixed(5)} ZEC ≈ $${(Number(quote.total_usd) || 0).toFixed(2)}` : "…"}</div>
-        </div>
-        <button className="mp-link" onClick={() => setTopup(true)}>TOP UP</button>
+        <button className="mp-link" onClick={() => setTopup(true)}>Top up</button>
       </div>
 
       {/* thread */}
-      <div ref={scroller} style={{ flex: 1, overflowY: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-        {msgs.length === 0 && (
-          <div style={{ fontFamily: F.body, fontSize: 13, lineHeight: 1.55, opacity: 0.75 }}>
-            Ask anything. Your question is locked on this device before it leaves. It goes out from your AI account, not your main wallet. The answer comes back locked too, and only this browser can open it.
-          </div>
+      <div ref={scroller} className="mp-scroll" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+        {loaded && msgs.length === 0 && (
+          <div style={{ textAlign: "center", padding: "32px 0" }}><span className="mp-quip">Ask anything. It is sealed on this device before it leaves.</span></div>
         )}
-        {msgs.map((m, i) => (
-          <div key={i} style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start", maxWidth: "85%" }}>
-            <div style={{ border: `2px solid ${T.black}`, background: m.role === "user" ? T.blue : T.white, color: m.role === "user" ? T.white : T.black, padding: "9px 11px", fontFamily: F.body, fontSize: 14, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
-              {m.text || (m.status === "thinking" ? "…" : "")}
-            </div>
-            <Lbl style={{ marginTop: 3, color: st[m.status] ?? T.black }}>{m.status.toUpperCase()}</Lbl>
-          </div>
-        ))}
-      </div>
-
-      {/* honest label + input */}
-      <div style={{ borderTop: `2px solid ${T.black}`, background: T.white, padding: 12 }}>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (mock ? ask() : setSheet(true))}
-            placeholder="Ask anonymously" style={{ flex: 1, border: `2px solid ${T.black}`, padding: "10px 12px", fontFamily: F.body, fontSize: 14, background: T.off }} />
-          <button className="mp-btn" style={{ width: "auto", padding: "0 18px" }} disabled={busy || !input.trim()}
-            onClick={() => (mock ? ask() : setSheet(true))}>ASK</button>
-        </div>
-      </div>
-
-      {/* fee breakdown sheet */}
-      {sheet && quote && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 40 }} onClick={() => setSheet(false)}>
-          <div style={{ background: T.off, border: `2px solid ${T.black}`, borderTop: `3px solid ${T.black}`, width: "100%", maxWidth: 424, boxSizing: "border-box", padding: 16 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 18, marginBottom: 10 }}>THIS QUESTION COSTS</div>
-            {[["Your send fee", quote.send_fee_zats], ["Reply network cost", quote.reply_network_zats], ["Inference", quote.inference_zats], ["ZAIM fee", quote.zaim_fee_zats]].map(([k, v]) => (
-              <div key={k} className="mp-kv"><span className="mp-kv-key">{k}</span><span className="mp-kv-val mono">{(v / 1e8).toFixed(6)} ZEC</span></div>
-            ))}
-            <div className="mp-kv"><span className="mp-kv-key">Total</span><span className="mp-kv-val mono" style={{ color: T.blue }}>{(totalZats / 1e8).toFixed(6)} ZEC ≈ ${(Number(quote.total_usd) || 0).toFixed(2)}</span></div>
-            <Lbl style={{ margin: "8px 0" }}>USD-QUOTED WITH A {Math.round((quote.buffer - 1) * 100)}% VOLATILITY BUFFER. FLAT FOR EVERYONE.</Lbl>
-            <button className="mp-btn" onClick={ask} disabled={busy}>SEND SHIELDED</button>
-          </div>
-        </div>
-      )}
-
-      {/* top up sheet */}
-      {topup && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 40 }} onClick={() => setTopup(false)}>
-          <div style={{ background: T.off, border: `2px solid ${T.black}`, borderTop: `3px solid ${T.black}`, width: "100%", maxWidth: 424, boxSizing: "border-box", padding: 16 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 18, marginBottom: 6 }}>TOP UP AI ACCOUNT</div>
-            <Lbl style={{ marginBottom: 8, color: T.blue }}>SEND FROM ANY ZCASH WALLET</Lbl>
-            {aiAddr ? (
-              <div style={{ display: "flex", gap: 12, alignItems: "flex-start", marginBottom: 8 }}>
-                <div style={{ border: `2px solid ${T.black}`, padding: 6, background: T.white, flexShrink: 0 }}>
-                  <QRCodeSVG value={`zcash:${aiAddr}`} size={96} />
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div className="mp-mono" style={{ fontSize: 11, wordBreak: "break-all", lineHeight: 1.4 }}>{aiAddr}</div>
-                  <button className="mp-link" style={{ marginTop: 6 }} onClick={() => {
-                    navigator.clipboard?.writeText(aiAddr); setCopied(true); setTimeout(() => setCopied(false), 1500);
-                  }}>{copied ? "COPIED" : "COPY"}</button>
-                </div>
+        {msgs.map((m, i) => {
+          const state = STATE[m.status];
+          return (
+            <div key={i} style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start", maxWidth: "85%" }}>
+              <div style={{ border: `2px solid ${T.black}`, background: m.role === "user" ? T.blue : T.white, color: m.role === "user" ? T.white : T.black, padding: "10px 12px", fontFamily: F.body, fontSize: 15, lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                {m.text || (m.status === "thinking" || m.status === "sending" ? "…" : "")}
               </div>
-            ) : <div className="mp-lbl-sm" style={{ marginBottom: 8 }}>Loading address…</div>}
-            <div style={{ fontFamily: F.body, fontSize: 13, lineHeight: 1.5 }}>
-              No seed needed. Use a shielded wallet like Zodl or Zingo. Exchanges like Coinbase cannot send here.
+              {state && !(m.status === "failed" && m.role === "ai") && <div className="mp-lbl-sm" style={{ marginTop: 4, color: state[1], textAlign: m.role === "user" ? "right" : "left" }}>{state[0]}</div>}
             </div>
+          );
+        })}
+      </div>
+
+      {/* the question box */}
+      <div style={{ display: "flex", alignItems: "stretch", borderTop: `2px solid ${T.black}`, background: T.off }}>
+        <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} disabled={blocked}
+          placeholder="Ask a question" aria-label="Ask a question" style={{ flex: 1, minWidth: 0, border: "none", borderRight: `2px solid ${T.black}`, borderRadius: 0, padding: "0 14px", height: 56, fontFamily: F.body, fontSize: 16, background: T.white, color: T.black, outline: "none" }} />
+        <button className="mp-btn" style={{ width: 96, border: "none", padding: 0, background: low ? T.teal : T.black, color: low ? T.black : T.off }} disabled={busy || blocked || (!low && !input.trim())} onClick={go}>{low ? "TOP UP" : busy ? "…" : "ASK"}</button>
+      </div>
+
+      {/* what this question costs, before it is sent */}
+      {sheet && quote && (
+        <div className="mp-sheet-back" onClick={() => setSheet(false)}>
+          <div className="mp-sheet" role="dialog" aria-label="What this question costs" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>
+              <span className="mp-lbl">This question</span>
+              <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 34, letterSpacing: -1 }}>{usdEach}</span>
+            </div>
+            {/* the parts, as one bar: where the money goes */}
+            <div style={{ display: "flex", height: 16, border: `2px solid ${T.black}` }} aria-hidden="true">
+              {[[quote.send_fee_zats + quote.reply_network_zats, T.black], [quote.inference_zats, T.teal], [quote.zaim_fee_zats, T.blue]].map(([v, c], i) => (
+                <div key={i} style={{ width: `${totalZats ? 100 * v / totalZats : 0}%`, minWidth: v > 0 ? 6 : 0, background: c }} />
+              ))}
+            </div>
+            <div style={{ marginTop: 10, border: `2px solid ${T.black}`, borderBottom: "none", background: T.white }}>
+              {[["Network", quote.send_fee_zats + quote.reply_network_zats, T.black], ["The AI", quote.inference_zats, T.teal], ["ZAIM", quote.zaim_fee_zats, T.blue]].map(([k, v, c]) => (
+                <div key={k} className="mp-kv" style={{ padding: "10px 12px" }}>
+                  <span className="mp-kv-key" style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ width: 10, height: 10, background: c, border: `1px solid ${T.black}` }} aria-hidden="true" />{k}</span>
+                  <span className="mp-kv-val mono">{(v / 1e8).toFixed(6)} ZEC</span>
+                </div>
+              ))}
+              <div className="mp-kv" style={{ padding: "10px 12px" }}><span className="mp-kv-key">In all</span><span className="mp-kv-val mono">{(totalZats / 1e8).toFixed(6)} ZEC</span></div>
+            </div>
+            <button className="mp-btn" style={{ marginTop: 14 }} onClick={ask} disabled={busy}>SEND</button>
           </div>
         </div>
       )}
 
-      {toast && <div style={{ position: "fixed", bottom: 90, left: "50%", transform: "translateX(-50%)", width: "calc(100% - 32px)", maxWidth: 392, background: T.black, color: T.white, padding: "10px 12px", fontFamily: F.mono, fontSize: 12, zIndex: 50 }}>{toast}</div>}
+      {/* top up */}
+      {topup && (
+        <div className="mp-sheet-back" onClick={() => setTopup(false)}>
+          <div className="mp-sheet" role="dialog" aria-label="Top up" onClick={(e) => e.stopPropagation()}>
+            <div className="mp-title" style={{ fontSize: 24, marginBottom: 12 }}>Top Up</div>
+            <div style={{ textAlign: "center", background: T.white, border: `2px solid ${T.black}`, padding: "18px 14px" }}>
+              <div style={{ display: "inline-block", lineHeight: 0 }}>
+                {aiAddr ? <QRCodeSVG value={`zcash:${aiAddr}`} size={168} /> : <div style={{ width: 168, height: 168, background: T.faint }} aria-busy="true" aria-label="Loading the address" />}
+              </div>
+              <div className="mp-mono" style={{ fontSize: 11, textAlign: "left", marginTop: 12, minHeight: 34 }}>{aiAddr}</div>
+              {aiAddr && <div style={{ marginTop: 12 }}><CopyLink text={aiAddr} label="Copy address" /></div>}
+            </div>
+            <div className="mp-note" style={{ marginTop: 12 }}>Send from a shielded wallet. Exchanges cannot send here</div>
+            <button className="mp-btn ghost" style={{ marginTop: 14 }} onClick={() => { setTopup(false); refresh(); }}>DONE</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

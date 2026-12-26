@@ -1,13 +1,16 @@
 {
   "name": "zaim-web",
-  "version": "0.1.0",
+  "version": "0.11.0",
   "description": "ZAIM \u2014 Zcash Authenticated Instant Messenger",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "walk:api": "node walk/server.mjs",
+    "walk:site": "WALK_API=http://127.0.0.1:8787 vite --port 5199 --strictPort --host 127.0.0.1",
+    "walk:hands": "node walk/hands.mjs"
   },
   "dependencies": {
     "@noble/curves": "^2.4.0",
