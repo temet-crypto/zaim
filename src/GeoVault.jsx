@@ -178,11 +178,10 @@ function PseudoMap({ vaults, now, onSelect }) {
     ? { x: 50, y: 50 }
     : { x: 12 + 76 * ((v.lng - lngMin) / span(lngMin, lngMax)), y: 16 + 68 * ((latMax - v.lat) / span(latMin, latMax)) };
   return (
-    <div style={{ width: "100%", height: 200, background: T.white, border: `2px solid ${T.black}`, position: "relative", overflow: "hidden" }}>
-      <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, opacity: .12 }} aria-hidden="true">
-        {Array.from({ length: 8 }).map((_, i) => <line key={`h${i}`} x1="0" y1={`${i * 14}%`} x2="100%" y2={`${i * 14}%`} stroke={T.black} strokeWidth="1" />)}
-        {Array.from({ length: 12 }).map((_, i) => <line key={`v${i}`} x1={`${i * 9}%`} y1="0" x2={`${i * 9}%`} y2="100%" stroke={T.black} strokeWidth="1" />)}
-      </svg>
+    // The grid is the box's own background, so nothing drawn on the map (a pin,
+    // its number) ever sits on top of another element's lines.
+    <div style={{ width: "100%", height: 200, border: `2px solid ${T.black}`, position: "relative", overflow: "hidden", backgroundColor: T.white,
+      backgroundImage: `repeating-linear-gradient(0deg, ${T.faint} 0 1px, transparent 1px 28px), repeating-linear-gradient(90deg, ${T.faint} 0 1px, transparent 1px 32px)` }}>
       {vaults.map(v => {
         const state = getTimeState(v.timeStart, v.timeEnd, now);
         const s = STATE_META[state] || STATE_META.active;

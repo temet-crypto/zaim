@@ -81,7 +81,7 @@ class TestRequestPaid:
 
     def test_the_request_address_pays_it_whatever_the_time(self, monkeypatch):
         now = time.time()
-        hit = [{"kind": "received", "value": 1, "txid": "c" * 64, "datetime": now - 86400,
+        hit = [{"kind": "received", "value": 25_000_000, "txid": "c" * 64, "datetime": now - 86400,
                 "recipient_address": "zs1fresh"}]
         assert self._one(monkeypatch, now, hit)["paid"] is True
 
@@ -149,3 +149,59 @@ class TestSellSwap:
         with pytest.raises(HTTPException):
             run(m.swap_execute(self._swap(), session()))
         assert m.swaps["s1"]["status"] == "READY_TO_SEND"
+
+
+class TestSellSwapOrder:
+    """The swap leaves READY_TO_SEND before the ZEC does (review, 2026-12-25)."""
+
+    def _swap(self):
+        m.swaps["s2"] = {"id": "s2", "user_id": WN, "direction": "sell", "status": "READY_TO_SEND",
+                         "amount_units": "10000000", "deposit_address": "t1deposit", "quote": {}}
+        return m.SwapExecuteReq(swap_id="s2")
+
+    def test_a_save_that_fails_after_the_send_keeps_the_send_on_record(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        stub(monkeypatch, {"quicksend": {"txids": ["e" * 64]}, "save": HTTPException(503, detail="The wallet engine restarted. Try again")})
+        monkeypatch.setattr(m, "_extract_txid", lambda r: "e" * 64)
+
+        async def no_submit(*a, **k):
+            return {}
+        monkeypatch.setattr(m, "aintents", no_submit)
+        out = run(m.swap_execute(self._swap(), session()))
+        assert out["swap"]["status"] == "DEPOSIT_SENT" and out["swap"]["txid"] == "e" * 64
+        assert out["swap"]["unsure"] is False
+        with pytest.raises(HTTPException) as again:
+            run(m.swap_execute(m.SwapExecuteReq(swap_id="s2"), session()))
+        assert again.value.status_code == 409
+
+    def test_the_state_is_written_before_the_send_starts(self, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+
+        async def fake(wn, cmd, args=None):
+            if cmd == "quicksend":
+                seen["status"] = m.swaps["s2"]["status"]   # what a second press would meet
+                raise HTTPException(504, detail="Timeout")
+            return {"raw": "ok"}
+        monkeypatch.setattr(m, "azec", fake)
+        with pytest.raises(HTTPException):
+            run(m.swap_execute(self._swap(), session()))
+        assert seen["status"] == "DEPOSIT_SENT"
+
+    def test_no_txid_puts_it_back_so_a_funded_retry_works(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        stub(monkeypatch, {"quicksend": {"raw": "Insufficient funds"}})
+        with pytest.raises(HTTPException) as e:
+            run(m.swap_execute(self._swap(), session()))
+        assert e.value.status_code == 400 and m.swaps["s2"]["status"] == "READY_TO_SEND"
+
+
+class TestRequestPartPayment:
+    def test_less_than_asked_at_the_request_address_leaves_it_open(self, monkeypatch):
+        session()
+        now = time.time()
+        m._save_requests(WN, [{"id": "r9", "address": "zs1fresh", "zats": 25_000_000, "zec": 0.25,
+                               "memo": "", "uri": "", "created": now, "paid": False, "txid": ""}])
+        stub(monkeypatch, {"value_transfers": [
+            {"kind": "received", "value": 1_000_000, "txid": "9" * 64, "datetime": now + 60, "recipient_address": "zs1fresh"}]})
+        assert run(m.request_list(session()))["requests"][0]["paid"] is False

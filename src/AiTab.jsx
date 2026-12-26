@@ -110,7 +110,7 @@ export default function AiTab({ aiReady, storeKey }) {
   const spendable = balance?.shielded_balance ?? balance?.spendable_orchard_balance ?? balance?.orchard_balance ?? 0;
   const totalZats = quote?.total_zats ?? 0;
   const low = !mock && !!quote && balance != null && spendable < totalZats;
-  const blocked = !quote;   // no price yet, or the service is not answering
+  const blocked = !quote || quoteDown;   // no price, or one we could not refresh
 
   // Reply poller. Runs off the PERSISTED pending list, not component state, so
   // an answer still lands after a refresh, a crash, or a tab reopened hours
@@ -226,6 +226,7 @@ export default function AiTab({ aiReady, storeKey }) {
     const c = freshChat();
     setChats((cs) => [c, ...cs]);
     setCurrentId(c.id);
+    setAsking(false);   // "delete it?" was about the chat we just left
   };
   const deleteChat = () => {
     if (!current) return;
@@ -278,9 +279,9 @@ export default function AiTab({ aiReady, storeKey }) {
               <button key={c.id} onClick={() => { setCurrentId(c.id); setAsking(false); }} aria-pressed={on}
                 style={{ flex: 1, minWidth: 0, minHeight: 44, padding: "0 10px", border: "none", borderRight: `2px solid ${T.black}`,
                   background: on ? T.black : T.white, color: on ? T.white : T.black, cursor: "pointer",
-                  fontFamily: F.mono, fontSize: 11, letterSpacing: .5, textTransform: "uppercase",
-                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
-                {c.title}
+                  fontFamily: F.mono, fontSize: 11, letterSpacing: .5, lineHeight: 1.3, textTransform: "uppercase",
+                  overflowWrap: "anywhere", textAlign: "left" }}>
+                {c.title.length > 14 ? c.title.slice(0, 13).replace(/…$/, "").trimEnd() + "…" : c.title}
               </button>
             );
           })}
@@ -294,14 +295,20 @@ export default function AiTab({ aiReady, storeKey }) {
       )}
 
       {closed && <div className="mp-band" style={{ background: T.redTint }}><Err msg={closed} /></div>}
-      {quoteDown && !quote && !closed && <div className="mp-band" style={{ background: T.redTint }}><Err msg="The AI is not answering right now. Try again in a minute" /></div>}
+      {quoteDown && !closed && <div className="mp-band" style={{ background: T.redTint }}><Err msg="The AI is not answering right now. Try again in a minute" /></div>}
 
       {/* balance strip */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
         <div>
-          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
-          <div className="mp-lbl-sm" style={{ letterSpacing: .5, marginTop: 2 }}>{low ? "Not enough for a question" : usdEach ? `About ${usdEach} a question` : "AI balance"}</div>
+          <div className="mp-lbl-sm" style={{ color: low ? T.red : T.black }}>{low ? "AI balance, too low" : "AI balance"}</div>
+          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, marginTop: 2, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
         </div>
+        {usdEach && (
+          <div style={{ textAlign: "right" }}>
+            <div className="mp-lbl-sm">A question</div>
+            <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, marginTop: 2 }}>{usdEach}</div>
+          </div>
+        )}
         <button className="mp-link" onClick={() => setTopup(true)}>Top up</button>
       </div>
 
@@ -331,7 +338,7 @@ export default function AiTab({ aiReady, storeKey }) {
       </div>
 
       {/* what this question costs, before it is sent */}
-      {sheet && quote && (
+      {sheet && quote && !blocked && (
         <div className="mp-sheet-back" onClick={() => setSheet(false)}>
           <div className="mp-sheet" role="dialog" aria-label="What this question costs" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>

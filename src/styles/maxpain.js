@@ -121,8 +121,13 @@ body{background:var(--blue);font-family:var(--f-body);}
 .mp-word-w{font-family:var(--f-mono);font-size:14px;margin-top:3px;overflow-wrap:anywhere;}
 .mp-sheet-back{position:absolute;inset:0;background:rgba(10,10,10,.55);display:flex;align-items:flex-end;z-index:40;}
 .mp-sheet{background:var(--off);border-top:2px solid var(--black);width:100%;padding:16px;max-height:90%;overflow-y:auto;}
-.mp-toast{position:absolute;top:0;left:0;right:0;z-index:60;padding:12px 16px;font-family:var(--f-mono);font-size:12px;
-  line-height:1.5;letter-spacing:1px;text-transform:uppercase;text-align:center;border-bottom:2px solid var(--black);}
+/* A toast takes the head's place for a moment: same spot, same height, and
+   the head steps out while it shows. So nothing is ever laid over anything,
+   and nothing below moves. It is always rendered just before the head. */
+.mp-toast{position:sticky;top:0;z-index:20;min-height:56px;padding:8px 16px;display:flex;align-items:center;
+  justify-content:center;font-family:var(--f-mono);font-size:12px;line-height:1.5;letter-spacing:1px;text-transform:uppercase;
+  text-align:center;border-bottom:2px solid var(--black);flex-shrink:0;}
+.mp-toast + .mp-head{display:none;}
 .mp-input{width:100%;font-family:var(--f-mono);font-size:14px;padding:14px;background:var(--white);
   border:2px solid var(--black);color:var(--black);outline:none;}
 .mp-input{min-height:48px;border-radius:0;-webkit-appearance:none;appearance:none;}

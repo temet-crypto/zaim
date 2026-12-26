@@ -253,7 +253,7 @@ export default function FeaturesScreen({ onBack }) {
       <Head title="Features" onBack={onBack} />
 
       <Feature n="01" name="Messages"
-        desc="Every message is a shielded payment with a note only they can read.">
+        desc="Every message is a shielded payment carrying an encrypted note.">
         <MessagesVisual />
       </Feature>
 
@@ -278,7 +278,7 @@ export default function FeaturesScreen({ onBack }) {
       </Feature>
 
       <Feature n="06" name="Send ZEC"
-        desc="Pay any Zcash address, with a note only they can read.">
+        desc="Pay any Zcash address, with an encrypted note.">
         <SendVisual />
       </Feature>
 

@@ -41,6 +41,7 @@
      POST /api/__walk/pay      {"id": "<request id>"}        someone pays a request
      POST /api/__walk/receive  {"zec": 0.1, "memo": "hi", "from": "mara"}
      POST /api/__walk/seal     {}                            the idle seal: next call is a 401
+     POST /api/__walk/unsure   {"on": true}                  every send answers "may still go through"
 */
 import http from "node:http";
 
@@ -320,8 +321,9 @@ function takeNotes(pools, need) {
 }
 
 /** quicksend from the main wallet. outputs: [{address, amount (zats), memo?}] */
+let sendsUnsure = false;   // POST /api/__walk/unsure {"on": true}
 function spend(s, session, outputs, opt = {}) {
-  if (s.name === "down") throw E(502, OUTCOME_UNKNOWN);
+  if (s.name === "down" || sendsUnsure) throw E(502, OUTCOME_UNKNOWN);
   // A viewing key cannot sign. The engine's own words for that are not in the
   // repo; main.py turns any spend failure it does not know into this 502.
   if (session && session.view_only && !opt.seed) throw E(502, OUTCOME_UNKNOWN);
@@ -484,6 +486,8 @@ function seedFull(name) {
   hist(s, { ago: 21 * DAY, kind: "received", value: 3210000, pool: "transparent", txid: tx[5] });
   hist(s, { ago: 21 * DAY - 240, kind: "shield", value: 3200000, txid: tx[6], fee: 10000 });
   hist(s, { ago: 18 * DAY, kind: "send-to-self", value: 20000000, txid: tx[7], fee: 10000 });
+  // One that never went: no block, nothing moved. The screen must not call it sent.
+  hist(s, { ago: 2 * DAY, kind: "sent", value: 4000000, memo: "Rent share", to: ESCROW.z, txid: "fa11ed".padEnd(64, "0"), status: "failed" }).blockheight = 0;
   const syncTs = Math.floor(t0 - 9 * DAY);
   hist(s, { ago: 9 * DAY, kind: "memo-to-self", value: DUST, memo: `${SYNC_TAG}1/1:${syncTs}:${IDS.syncPiece}`, txid: tx[8], fee: 10000 });
   s.syncSets.set(syncTs, Object.values(P).map((p) => ({ name: p.name, address: p.address })));
@@ -1394,8 +1398,17 @@ add("POST", "/api/swap/execute", AUTH, ({ s, session, body }) => {
     rec.status = "EXPIRED"; rec.updated = now();
     throw E(409, "The quote expired. Get a fresh one");
   }
-  const r = spend(s, session, [{ address: rec.deposit_address, amount: Number(rec.amount_units) }]);
-  rec.status = "DEPOSIT_SENT"; rec.txid = r.txid; rec.updated = now();
+  // Like the real one: the swap leaves READY_TO_SEND before the ZEC does, goes
+  // back only when the engine plainly refused, and stays "sent, unsure" when
+  // the outcome is not known (the down scenario answers 502 to every send).
+  let r;
+  if (!OLD_API) { rec.status = "DEPOSIT_SENT"; rec.unsure = true; rec.updated = now(); }
+  try { r = spend(s, session, [{ address: rec.deposit_address, amount: Number(rec.amount_units) }]); }
+  catch (e) {
+    if (!OLD_API && ![502, 504].includes(e.status)) { rec.status = "READY_TO_SEND"; rec.unsure = false; }
+    throw e;
+  }
+  rec.status = "DEPOSIT_SENT"; rec.unsure = false; rec.txid = r.txid; rec.updated = now();
   if (!s.swapScripts.has(rec.id)) s.swapScripts.set(rec.id, { i: 0, steps: ["PENDING_DEPOSIT", "KNOWN_DEPOSIT_TX", "PROCESSING", "SUCCESS"] });
   return { swap: rec };
 });
@@ -1623,6 +1636,9 @@ add("POST", "/api/__walk/receive", OPEN, ({ s, body }) => {
   return { txid: receive(s, { value: zats, memo }) };
 });
 add("POST", "/api/__walk/seal", OPEN, () => { walletSealed = true; return { sealed: true }; });
+// Every send answers "may still go through" until switched off, with nothing
+// else changed: how a swap or a payment behaves when its outcome is not known.
+add("POST", "/api/__walk/unsure", OPEN, ({ body }) => { sendsUnsure = !!(body && body.on); return { unsure: sendsUnsure }; });
 
 // ── the server ───────────────────────────────────────────────────────────────
 const SWAP_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

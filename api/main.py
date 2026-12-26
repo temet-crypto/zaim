@@ -1996,7 +1996,9 @@ async def request_list(session=Depends(get_session)):
                     val = int(t.get("value", 0))
                 except (TypeError, ValueError):
                     val = 0
-                addr_hit = t_addr and t_addr == r["address"]
+                # The request's own address, and at least the amount asked for:
+                # a part payment leaves the request open.
+                addr_hit = t_addr and t_addr == r["address"] and val >= r["zats"]
                 # Amount alone is a weak match, so it also has to be a transfer
                 # that arrived after the request was made. Without this, money
                 # received last month marked a new request for the same amount
@@ -2967,22 +2969,32 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
     wn = session["wallet_name"]
     zats = int(rec["amount_units"])
     outputs = [{"address": rec["deposit_address"], "amount": zats}]
+
+    # The swap leaves READY_TO_SEND BEFORE the ZEC does, and is written down
+    # that way. From here a second press, a second tab, or a retry after any
+    # failure past this line meets the 409 above and cannot pay twice. It goes
+    # back to READY_TO_SEND only when the engine says plainly that nothing was
+    # built. "unsure" marks a send whose fate is not yet known; the status poll
+    # settles it (the swap completes, or the quote lapses and nothing moved).
+    def _mark(status, unsure, txid=""):
+        rec["status"] = status
+        rec["unsure"] = unsure
+        if txid:
+            rec["txid"] = txid
+        rec["updated"] = time.time()
+        save_swaps()
+
+    _mark("DEPOSIT_SENT", True)
     try:
         result = await azec(wn, "quicksend", [json.dumps(outputs)])
     except HTTPException as e:
-        if e.status_code in (502, 504):
-            # The ZEC may be on its way. Leaving the swap READY_TO_SEND would
-            # leave the send button live, and a second press pays twice. Park
-            # it as sent and unsure: the status poll settles it either way
-            # (the swap completes, or the quote lapses and nothing moved).
-            rec["status"] = "DEPOSIT_SENT"
-            rec["unsure"] = True
-            rec["updated"] = time.time()
-            save_swaps()
-            wallet_cache.pop(wn, None)
+        if e.status_code not in (502, 504):
+            _mark("READY_TO_SEND", False)   # refused before anything was built
+        wallet_cache.pop(wn, None)
         raise
-    await azec(wn, "save")
-    wallet_cache.pop(wn, None)
+    except Exception:
+        wallet_cache.pop(wn, None)
+        raise   # unknown failure: stays sent and unsure, never retried blind
     txid = _extract_txid(result)
     err_text = ""
     if not txid and isinstance(result, dict):
@@ -2990,15 +3002,20 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
     if not re.fullmatch(r"[0-9a-fA-F]{64}", txid or "x"):
         # zecwallet-cli exits 0 on some failures (e.g. insufficient funds) and
         # only reports the problem in its output. No txid means NOTHING was
-        # broadcast — refuse loudly and keep the swap READY_TO_SEND so a
+        # broadcast — refuse loudly and put the swap back to READY_TO_SEND so a
         # funded retry can still use it. Never record a send that didn't
         # happen (the MAXPAIN phantom-close lesson).
+        _mark("READY_TO_SEND", False)
         raise HTTPException(400, detail="Send failed. Nothing was broadcast: "
                             + (err_text or "wallet returned no txid"))
-    rec["status"] = "DEPOSIT_SENT"
-    rec["txid"] = txid
-    rec["updated"] = time.time()
-    save_swaps()
+    # The broadcast is recorded before anything else is awaited: a save that
+    # fails after this point can no longer lose the fact that the ZEC left.
+    _mark("DEPOSIT_SENT", False, txid)
+    wallet_cache.pop(wn, None)
+    try:
+        await azec(wn, "save")
+    except Exception as e:
+        print(f"[swap] save after send failed for {wn}: {str(e)[:120]}", flush=True)
     if rec["txid"]:
         # Best-effort: telling 1Click about the tx speeds up solver pickup.
         try:

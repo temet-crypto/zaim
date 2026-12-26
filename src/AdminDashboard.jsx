@@ -106,7 +106,7 @@ export default function AdminDashboard({ onExit }) {
           <StatCell label="Swaps Open" value={stats.swaps_open} />
         </div>
         <div style={{ padding: 16 }}>
-          <button className="mp-btn danger" onClick={sealAll} onBlur={() => setSure(false)}>{sure ? "YES, SEAL ALL" : "SEAL ALL"}</button>
+          <button className="mp-btn danger" onClick={sealAll} onBlur={() => setSure(false)}>{sure ? "SEAL NOW" : "SEAL ALL"}</button>
         </div>
         <div style={{ padding: "0 16px 16px", textAlign: "center" }}>
           <span className="mp-note">{sure ? "Everyone signs in again with their seed" : "Locks every open wallet and signs everyone out"}</span>

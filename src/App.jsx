@@ -11,7 +11,7 @@ import Ironwood from "./Ironwood.jsx";
 import { deriveAiMnemonic, deriveStoreKey } from "./ai/derive.js";
 import { holdSeed, takeSeed, canSpend, forgetSeed } from "./ai/spendkey.js";
 import { QRCodeSVG } from "qrcode.react";
-import { Head, BackArrow, Chevron, Err, Toast, useToast, CopyLink, SeedWords, Info, short, whenOf, dayLabel, looksLikeZcashAddress } from "./ui.jsx";
+import { Head, BackArrow, Chevron, Err, Toast, useToast, CopyLink, SeedWords, Info, short, preview, whenOf, dayLabel, looksLikeZcashAddress } from "./ui.jsx";
 
 // four geometric primitives for the bottom nav (icon always white)
 const Prim = {
@@ -105,6 +105,10 @@ const ZAIM_LOG = [
   { d: "Jul 16 2026", v: "0.5.0", t: "Security hardening. Wallet isolation, safer file handling, and reliable payments and messages." },
 ];
 const VERSION = ZAIM_LOG[0].v;
+
+// The test copy can open on a named screen (?walk=swap), so every screen can
+// be drawn for the look. Development only: a built site never reads it.
+const WALK = import.meta.env.DEV ? new URLSearchParams(location.search).get("walk") : null;
 const headline = (t) => { const i = t.indexOf(". "); return i < 0 ? [t, ""] : [t.slice(0, i + 1), t.slice(i + 2)]; };
 
 // What we are working toward. Shown under the dev log. Newest plans first.
@@ -148,9 +152,9 @@ function AuthScreen({ onAuth }) {
   const [seedIn, setSeedIn] = useState(""); const [birthday, setBirthday] = useState("");
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [seed, setSeed] = useState("");
-  const [showLog, setShowLog] = useState(false);
+  const [showLog, setShowLog] = useState(WALK === "log");
   const [openEntry, setOpenEntry] = useState(-1);
-  const [showFeatures, setShowFeatures] = useState(false);
+  const [showFeatures, setShowFeatures] = useState(WALK === "features");
   const [price, setPrice] = useState(null);
   const [notice] = useState(readNotice); // why the last session ended, if the server said
   useEffect(() => { clearNotice(); }, []);
@@ -269,7 +273,7 @@ function AuthScreen({ onAuth }) {
         <span className="mp-note" style={{ color: T.signout }}>Whoever has these words has the wallet</span>
         <CopyLink text={seed} />
       </div>
-      <div style={{ padding: 16 }}><button className="mp-btn" onClick={onAuth}>I SAVED THEM</button></div>
+      <div style={{ padding: 16 }}><button className="mp-btn" onClick={onAuth}>ALL SAVED</button></div>
     </div>
   );
   const up = price?.usd_24h_change == null ? null : price.usd_24h_change >= 0;
@@ -350,7 +354,7 @@ function HandoffScreen({ onBack }) {
       window.location.href = r.url;
     } catch (e) { setErr(e.message || "Could not start the swap"); setBusy(false); }
   };
-  const cancel = () => { clearHandoff(); onBack(); };
+  const cancel = () => { if (busy) return; clearHandoff(); onBack(); };
   return (
     <div className="mp-scroll">
       <Head title="Swap" onBack={cancel} />
@@ -392,26 +396,29 @@ function readTx(tx) {
   const self = kind.includes("self") || shield;
   const isIn = !self && !kind.startsWith("sen");
   // zingo v6 also reports calculated and transmitted for a send in flight.
-  const pending = !!tx.status && !/^(confirmed|failed)/i.test(String(tx.status));
+  const failed = /^failed/i.test(String(tx.status || ""));
+  const pending = !!tx.status && !failed && !/^confirmed/i.test(String(tx.status));
   let memo = (tx.memo || (Array.isArray(tx.memos) && tx.memos.length ? tx.memos[0] : "") || "").split("\nReply-to:")[0];
   if (memo.startsWith("zaim-sync:")) memo = "Contact backup";
   if (memo.startsWith("zaim-vault:")) memo = "Vault funding";
   const address = tx.recipient_address || tx.address || tx.toaddress || "";
-  const title = shield ? "Shielded" : isIn ? "Received" : self ? "To yourself" : "Sent";
-  return { zec, shield, self, isIn, pending, memo, address, title, when: whenOf(tx) };
+  // A transfer that failed moved nothing. It never reads as sent or received.
+  const title = failed ? "Failed" : shield ? "Shielded" : isIn ? "Received" : self ? "To yourself" : "Sent";
+  return { zec, shield, self, isIn, pending, failed, memo, address, title, when: whenOf(tx) };
 }
 
 // The engine lists oldest first. People read newest first, with anything still
-// in flight on top.
+// in flight on top. Time orders two rows when both carry one; a row with no
+// time (a failed send has no block) keeps the place the engine gave it.
 function newestFirst(list) {
-  const rank = (t) => {
-    const pending = !!t.status && !/^(confirmed|failed)/i.test(String(t.status));
-    const h = Number(t.blockheight) || 0;
-    return pending || !h ? Infinity : h;
-  };
+  const inFlight = (t) => !!t.status && !/^(confirmed|failed)/i.test(String(t.status));
+  const when = (t) => Number(t.datetime) || 0;
   return list.map((t, i) => ({ t, i })).sort((a, b) => {
-    const ra = rank(a.t), rb = rank(b.t);
-    return (ra === rb ? 0 : rb - ra) || b.i - a.i;
+    const pa = inFlight(a.t), pb = inFlight(b.t);
+    if (pa !== pb) return pa ? -1 : 1;
+    const wa = when(a.t), wb = when(b.t);
+    if (wa && wb && wa !== wb) return wb - wa;
+    return b.i - a.i;
   }).map(x => x.t);
 }
 
@@ -438,17 +445,20 @@ function HomeScreen({ onNav }) {
   }, []);
   // The number already on screen stays there while a refresh runs. Only the
   // very first load has nothing to show.
+  const asked = useRef(0);
   const refresh = useCallback(async () => {
+    const mine = ++asked.current;
     setBusy(true);
     const [b, t] = await Promise.allSettled([API.getBalance(), API.getTransactions()]);
+    if (mine !== asked.current) return;   // a newer refresh is on its way
     if (b.status === "fulfilled") { setBalance(b.value); setBalDown(false); } else setBalDown(true);
     if (t.status === "fulfilled") {
       const l = t.value.transactions;
-      // An older server answers a failed read with an empty list and no flag;
-      // a wallet whose balance also failed is then not called empty either.
-      const unread = !!t.value.unread || (b.status !== "fulfilled" && (!Array.isArray(l) || l.length === 0));
+      // Not a list is not an empty wallet. Nor is the empty list an older
+      // server sends for a failed read, when the balance failed with it.
+      const unread = !!t.value.unread || !Array.isArray(l) || (b.status !== "fulfilled" && l.length === 0);
       setTxDown(unread);
-      if (!unread) setTxs(Array.isArray(l) ? newestFirst(l) : []);
+      if (!unread) setTxs(newestFirst(l));
     } else setTxDown(true);
     setLoaded(true); setBusy(false);
   }, []);
@@ -516,14 +526,14 @@ function HomeScreen({ onNav }) {
           </div>
         )}
         {known && (bal.t >= SHIELD_FLOOR_ZATS
-          ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>{fmtZec(bal.t / 1e8)} ZEC arrived in the open. Shielding soon</div>
+          ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>{fmtZec(bal.t / 1e8)} ZEC came in transparent. Shielding soon</div>
           : balance.swap_watch ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>Waiting for your swap to land</div> : null)}
         {known && bal.pending > 0 && <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>{fmtZec(bal.pending / 1e8)} ZEC confirming</div>}
       </div>
       {known && bal.t > 0 && (
         <div className="mp-grid" style={{ borderTop: "none" }}>
           <div className="mp-cell"><div className="mp-cell-key">Shielded</div><div className="mp-cell-val" style={{ color: T.teal }}>{fmtZec(bal.shielded / 1e8)}</div></div>
-          <div className="mp-cell"><div className="mp-cell-key">In the open</div><div className="mp-cell-val">{fmtZec(bal.t / 1e8)}</div></div>
+          <div className="mp-cell"><div className="mp-cell-key">Transparent</div><div className="mp-cell-val">{fmtZec(bal.t / 1e8)}</div></div>
         </div>
       )}
       <div className="mp-tabs">
@@ -574,15 +584,16 @@ function HomeScreen({ onNav }) {
         return (
           <div key={id + ":" + i} style={{ borderBottom: `2px solid ${T.black}`, background: open ? T.white : "transparent" }}>
             <button className="mp-row" style={{ border: "none" }} onClick={() => setOpenTx(open ? "" : id)} aria-expanded={open}>
-              <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: x.self ? T.black : x.isIn ? T.teal : T.red, color: x.self ? T.white : x.isIn ? T.black : T.white, fontFamily: F.display, fontWeight: 800, fontSize: 13, letterSpacing: .5, flexShrink: 0 }} aria-hidden="true">{x.shield ? "SHIELD" : x.self ? "SELF" : <TxArrow dir={x.isIn ? "in" : "out"} />}</div>
+              <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: x.failed ? T.white : x.self ? T.black : x.isIn ? T.teal : T.red, color: x.failed ? T.red : x.self ? T.white : x.isIn ? T.black : T.white, border: x.failed ? `2px solid ${T.red}` : "none", fontFamily: F.display, fontWeight: 800, fontSize: 13, letterSpacing: .5, flexShrink: 0 }} aria-hidden="true">{x.failed ? "FAILED" : x.shield ? "SHIELD" : x.self ? "SELF" : <TxArrow dir={x.isIn ? "in" : "out"} />}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontFamily: F.body, fontWeight: 600, fontSize: 15 }}>{x.title}{x.pending && <span className="mp-lbl-sm" style={{ marginLeft: 8, color: T.blue }}>Pending</span>}</div>
-                {(x.memo || x.address) && !open && <div style={{ fontFamily: F.mono, fontSize: 11, marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.memo || short(x.address)}</div>}
+                {(x.memo || x.address) && !open && <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.4, marginTop: 3, overflowWrap: "anywhere" }}>{x.memo ? preview(x.memo, 22) : short(x.address, 8, 5)}</div>}
               </div>
               <div style={{ textAlign: "right", flexShrink: 0 }}>
-                <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: x.self ? T.black : x.isIn ? T.teal : T.red, whiteSpace: "nowrap" }}>{fmtZec(x.zec)}</div>
+                <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: x.failed || x.self ? T.black : x.isIn ? T.teal : T.red, textDecoration: x.failed ? "line-through" : "none", whiteSpace: "nowrap" }}>{fmtZec(x.zec)}</div>
                 {x.when && <div className="mp-lbl-sm" style={{ marginTop: 3, letterSpacing: .5 }}>{dayLabel(x.when)}</div>}
               </div>
+              <Chevron down={open} />
             </button>
             {open && (
               <div style={{ padding: "0 16px 14px 92px", display: "flex", flexDirection: "column", gap: 10 }}>
@@ -661,17 +672,19 @@ function SendScreen({ onBack }) {
     if (!looksLikeZcashAddress(to)) return setError("That does not look like a Zcash address");
     if (!amount || !(amt > 0)) return setError("Enter an amount");
     setLoading(true); setError("");
+    // What is being sent, fixed now: the form can change while it goes.
+    const sendTo = to.trim(), sendAmount = amount;
     try {
       // A view-only session has no spend authority on the server, by
       // construction. The seed opens it for a 10 minute window.
       let r;
       if (viewOnly()) {
-        r = await spendWithSeed([{ address: to.trim(), amount: amt, memo }], "payment");
+        r = await spendWithSeed([{ address: sendTo, amount: amt, memo }], "payment");
         if (!r) { setAskSeed(true); setLoading(false); return; }
       } else {
-        r = await API.sendPayment(to.trim(), amt, memo);
+        r = await API.sendPayment(sendTo, amt, memo);
       }
-      setResult(r);
+      setResult({ ...r, sentTo: sendTo, sentAmount: sendAmount });
     } catch (e) { setError(e.message); }
     setLoading(false);
   };
@@ -679,13 +692,13 @@ function SendScreen({ onBack }) {
     <div className="mp-scroll">
       <Head title="Sent" onBack={onBack} />
       <div className="mp-band-blue" style={{ padding: "40px 16px", borderBottom: `2px solid ${T.black}` }}>
-        <div className="mp-big" style={{ color: T.white }}>{amount}</div>
+        <div className="mp-big" style={{ color: T.white }}>{result.sentAmount}</div>
         <div className="mp-lbl" style={{ color: T.white, marginTop: 12 }}>ZEC on its way</div>
         {result.fee_zec > 0 && <div className="mp-lbl-sm" style={{ color: T.white, marginTop: 8 }}>App fee {Number(result.fee_zec).toFixed(6)} ZEC</div>}
       </div>
       <div className="mp-band mp-band-w">
         <div className="mp-lbl-sm" style={{ color: T.blue, marginBottom: 4 }}>To</div>
-        <div className="mp-mono">{to}</div>
+        <div className="mp-mono">{result.sentTo}</div>
       </div>
       <div style={{ padding: 16 }}><button className="mp-btn" onClick={onBack}>DONE</button></div>
     </div>
@@ -700,7 +713,7 @@ function SendScreen({ onBack }) {
             return (
               <button key={i} onClick={() => { setTo(c.address); setError(""); }} aria-pressed={on} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", width: 56, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
                 <span style={{ outline: on ? `3px solid ${T.black}` : "none", outlineOffset: 2 }}><Avatar name={c.name} /></span>
-                <span className="mp-lbl-sm" style={{ letterSpacing: .5, maxWidth: 56, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name.split(" ")[0]}</span>
+                <span className="mp-lbl-sm" style={{ letterSpacing: .5 }}>{preview(c.name.split(" ")[0], 7)}</span>
               </button>
             );
           })}
@@ -730,7 +743,7 @@ function SendScreen({ onBack }) {
         </label>
         <label>
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Memo, optional</div>
-          <input className="mp-input" value={memo} onChange={e => setMemo(e.target.value)} maxLength={400} placeholder="Only they can read it" />
+          <input className="mp-input" value={memo} onChange={e => setMemo(e.target.value)} maxLength={400} placeholder="A note for them" />
         </label>
         {askSeed && (
           <div style={{ border: `2px solid ${T.black}`, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -742,7 +755,7 @@ function SendScreen({ onBack }) {
               holdSeed(seedForSend);
               setSeedForSend(""); setAskSeed(false); setError("");
               send();
-            }}>SIGN AND SEND</button>
+            }}>SEND NOW</button>
           </div>
         )}
         <Err msg={error} />
@@ -819,7 +832,7 @@ function RequestScreen({ onBack }) {
             <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: r.paid ? T.teal : T.blue, color: r.paid ? T.black : T.white, fontFamily: F.display, fontWeight: 800, fontSize: 13, flexShrink: 0 }}>{r.paid ? "PAID" : "OPEN"}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontFamily: F.body, fontWeight: 600, fontSize: 15 }}>{fmtZec(r.zec)} ZEC</div>
-              {r.memo && <div style={{ fontFamily: F.mono, fontSize: 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>}
+              {r.memo && <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.4, marginTop: 2, overflowWrap: "anywhere" }}>{preview(r.memo, 22)}</div>}
             </div>
             <div className="mp-lbl-sm" style={{ letterSpacing: .5 }}>{dayLabel(new Date(r.created * 1000))}</div>
             <Chevron />
@@ -940,8 +953,8 @@ function MessengerScreen({ onNav }) {
             <Avatar name={c.name} unknown={c.unsaved || c.nobody} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontFamily: F.body, fontWeight: 700, fontSize: 16 }}>{c.name}</div>
-              <div style={{ fontFamily: t.last ? F.body : F.mono, fontSize: t.last ? 14 : 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {t.last ? `${t.last.sent ? "You: " : ""}${t.last.memo}` : short(c.address, 14, 6)}
+              <div style={{ fontFamily: t.last ? F.body : F.mono, fontSize: t.last ? 14 : 11, lineHeight: 1.35, marginTop: 2, overflowWrap: "anywhere" }}>
+                {t.last ? preview(`${t.last.sent ? "You: " : ""}${t.last.memo}`, 30) : short(c.address, 10, 6)}
               </div>
             </div>
             {t.last && whenOf(t.last) && <div className="mp-lbl-sm" style={{ letterSpacing: .5, flexShrink: 0 }}>{dayLabel(whenOf(t.last))}</div>}
@@ -953,7 +966,7 @@ function MessengerScreen({ onNav }) {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "0 16px", minHeight: 48, borderBottom: `2px solid ${T.black}`, background: T.white }}>
           {asking ? (
             <>
-              <span className="mp-note">Write {contacts.length} to the chain? Costs a small fee</span>
+              <span className="mp-note">Write {contacts.length} contact{contacts.length > 1 ? "s" : ""} to the chain? About 0.001 ZEC</span>
               <span style={{ display: "flex", gap: 14 }}>
                 <button className="mp-link" onClick={push}>Yes</button>
                 <button className="mp-link" style={{ color: T.black }} onClick={() => setAsking(false)}>No</button>
@@ -1047,7 +1060,7 @@ function ChatScreen({ contact, onBack, onSaved }) {
       )}
       <div className="mp-scroll" style={{ padding: 16, background: T.off }}>
         {down && <div className="mp-err" style={{ textAlign: "center", padding: "8px 0 16px" }}>Could not load this chat. Try again in a minute</div>}
-        {server && messages.length === 0 && !down && <div style={{ textAlign: "center", padding: "32px 0" }}><span className="mp-quip">Say hello. Only they can read it.</span></div>}
+        {server && messages.length === 0 && !down && <div style={{ textAlign: "center", padding: "32px 0" }}><span className="mp-quip">Say hello.</span></div>}
         {messages.map((m, i) => {
           const me = m.sent;
           const when = whenOf(m);
@@ -1196,7 +1209,7 @@ function NavBar({ active, onNav }) {
 
 export default function ZaimApp() {
   const [authed, setAuthed] = useState(!!localStorage.getItem("zaim_token"));
-  const [screen, setScreen] = useState(handoffPending() ? "handoff" : "home"); const [chatContact, setChatContact] = useState(null);
+  const [screen, setScreen] = useState(handoffPending() ? "handoff" : (WALK && !["log", "features"].includes(WALK) ? WALK : "home")); const [chatContact, setChatContact] = useState(null);
   const [tapCount, setTapCount] = useState(0);
   const handleLogoTap = () => { const n = tapCount + 1; setTapCount(n); if (n >= 5) { setScreen("admin"); setTapCount(0); } };
   // Recovered from sessionStorage so a refresh keeps decryption working for

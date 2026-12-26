@@ -36,7 +36,10 @@ const STATUS = {
   EXPIRED: { step: 3, text: "Quote ran out", bad: true },
   CANCELLED: { step: 3, text: "Cancelled" },
 };
-const said = (status) => STATUS[status] || { step: 0, text: String(status || "").toLowerCase().replace(/_/g, " ") };
+const said = (status, unsure) => (unsure && status === "DEPOSIT_SENT"
+  // The send's fate is not known yet. "ZEC sent" would be a claim; this is not.
+  ? { step: 0, text: "Checking the send" }
+  : STATUS[status] || { step: 0, text: String(status || "").toLowerCase().replace(/_/g, " ") });
 
 const TERMINAL = ["SUCCESS", "REFUNDED", "FAILED", "EXPIRED", "CANCELLED"];
 const UNPAID = ["AWAITING_DEPOSIT", "PENDING_DEPOSIT"];
@@ -44,8 +47,8 @@ const HISTORY_FIRST = 5;
 
 // Three boxes that fill as the swap moves: paid, swapping, delivered. One
 // look tells where it is; the word beside them says it.
-function Progress({ status }) {
-  const s = said(status);
+function Progress({ status, unsure }) {
+  const s = said(status, unsure);
   const color = s.bad ? T.red : s.good ? T.teal : T.blue;
   return (
     <div style={{ padding: "14px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
@@ -157,7 +160,7 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
     return (
       <div className="mp-scroll">
         <Head title="Swap" onBack={reset} />
-        <Progress status={swap.status} />
+        <Progress status={swap.status} unsure={swap.unsure} />
 
         {buy && unpaid && (
           <>
@@ -315,7 +318,7 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
         <>
           <div className="mp-section">Your Swaps</div>
           {shown.map(s => {
-            const st = said(s.status);
+            const st = said(s.status, s.unsure);
             const buy = s.direction === "buy";
             return (
               <button key={s.id} className="mp-row" onClick={() => { setSwap(s); setError(""); }}>

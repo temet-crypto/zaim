@@ -29,8 +29,9 @@ export function Head({ title, onBack, meta, right }) {
   );
 }
 
-// One line across the top of the frame. It lies over the head, so showing it
-// moves nothing on the screen.
+// One line where the head is. The head steps out while it shows (see .mp-toast
+// in the styles), so it covers nothing and moves nothing. Render it just
+// before the head.
 export const Toast = ({ msg, type = "info" }) => (msg ? (
   <div className="mp-toast" role="status" style={{ background: type === "error" ? T.red : type === "success" ? T.teal : T.blue, color: type === "success" ? T.black : T.white }}>{msg}</div>
 ) : null);
@@ -93,6 +94,13 @@ export function Info({ label, children }) {
 }
 
 // ── words and numbers ────────────────────────────────────────────────────────
+/** The start of a long line, cut at a letter count with a mark, so a preview
+ *  never has to be clipped by the box around it. The whole text is one tap away. */
+export const preview = (text, max = 24) => {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s;
+};
+
 export const short = (a, head = 10, tail = 6) => {
   const s = String(a || "");
   return s.length > head + tail + 1 ? `${s.slice(0, head)}…${s.slice(-tail)}` : s;
