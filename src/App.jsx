@@ -270,7 +270,7 @@ function AuthScreen({ onAuth }) {
       </div>
       <SeedWords phrase={seed} />
       <div className="mp-band mp-band-w" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-        <span className="mp-err">Whoever has these words has the wallet</span>
+        <span className="mp-err" style={{ order: 0 }}>Whoever has these words has the wallet</span>
         <CopyLink text={seed} />
       </div>
       <div style={{ padding: 16 }}><button className="mp-btn" onClick={onAuth}>ALL SAVED</button></div>
@@ -451,18 +451,21 @@ function HomeScreen({ onNav }) {
     if (flying.current) return;
     flying.current = true;
     setBusy(true);
-    const [b, t] = await Promise.allSettled([API.getBalance(), API.getTransactions()]);
-    flying.current = false;
-    if (b.status === "fulfilled") { setBalance(b.value); setBalDown(false); } else setBalDown(true);
-    if (t.status === "fulfilled") {
-      const l = t.value.transactions;
-      // Not a list is not an empty wallet. Nor is the empty list an older
-      // server sends for a failed read, when the balance failed with it.
-      const unread = !!t.value.unread || !Array.isArray(l) || (b.status !== "fulfilled" && l.length === 0);
+    try {
+      const [b, t] = await Promise.allSettled([API.getBalance(), API.getTransactions()]);
+      const balOk = b.status === "fulfilled" && !!b.value;
+      if (balOk) { setBalance(b.value); setBalDown(false); } else setBalDown(true);
+      // No answer, an answer that is not a list, or the empty list an older
+      // server sends for a failed read while the balance failed too: none of
+      // these is an empty wallet.
+      const l = t.status === "fulfilled" && t.value ? t.value.transactions : null;
+      const unread = !Array.isArray(l) || !!t.value.unread || (!balOk && l.length === 0);
       setTxDown(unread);
       if (!unread) setTxs(newestFirst(l));
-    } else setTxDown(true);
-    setLoaded(true); setBusy(false);
+    } finally {
+      flying.current = false;
+      setLoaded(true); setBusy(false);
+    }
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
   const bal = readBalance(balance);
@@ -661,6 +664,13 @@ function SendScreen({ onBack }) {
   const [loading, setLoading] = useState(false); const [result, setResult] = useState(null); const [error, setError] = useState("");
   const [feeBps, setFeeBps] = useState(0); const [have, setHave] = useState(null); const [usd, setUsd] = useState(null);
   const contacts = useMemo(() => Contacts.list(), []);
+  // True while the amount and memo came from a pasted payment link. They were
+  // meant for that link's address, so they go when the address changes.
+  const [linked, setLinked] = useState(false);
+  const pick = (address) => {
+    if (linked) { setAmount(""); setMemo(""); setLinked(false); }
+    setTo(address); setError("");
+  };
   // A reload leaves the session able to read but not to spend, so the seed is
   // asked for again at the moment it is actually needed.
   const [askSeed, setAskSeed] = useState(false); const [seedForSend, setSeedForSend] = useState("");
@@ -713,7 +723,7 @@ function SendScreen({ onBack }) {
           {contacts.map((c, i) => {
             const on = sameAddr(c.address, to);
             return (
-              <button key={i} onClick={() => { setTo(c.address); setError(""); }} aria-pressed={on} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", width: 56, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+              <button key={i} onClick={() => pick(c.address)} aria-pressed={on} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", width: 56, flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
                 <span style={{ outline: on ? `3px solid ${T.black}` : "none", outlineOffset: 2 }}><Avatar name={c.name} /></span>
                 <span className="mp-lbl-sm" style={{ letterSpacing: .5 }}>{preview(c.name.split(" ")[0], 7)}</span>
               </button>
@@ -726,9 +736,8 @@ function SendScreen({ onBack }) {
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>To</div>
           <input className="mp-input" value={to} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => {
             const uri = parseZcashUri(e.target.value.trim());
-            if (uri) { setTo(uri.to); setAmount(uri.amount || ""); setMemo(uri.memo || ""); }
-            else setTo(e.target.value);
-            setError("");
+            if (uri) { setTo(uri.to); setAmount(uri.amount || ""); setMemo(uri.memo || ""); setLinked(!!(uri.amount || uri.memo)); setError(""); }
+            else pick(e.target.value);
           }} placeholder="Address or zcash: link" />
         </label>
         <label>
@@ -773,11 +782,12 @@ function RequestScreen({ onBack }) {
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [current, setCurrent] = useState(null);   // the request being shown
   const [past, setPast] = useState([]);
+  // The newest answer decides what is paid. One that comes back late, after a
+  // newer one was asked for, is dropped.
+  const asked = useRef(0);
   const loadPast = useCallback(() => {
-    API.listRequests().then(r => setPast(prev => {
-      const wasPaid = new Map(prev.filter(x => x.paid).map(x => [x.id, x]));
-      return (r.requests || []).map(x => (!x.paid && wasPaid.has(x.id) ? wasPaid.get(x.id) : x));
-    })).catch(() => { });
+    const mine = ++asked.current;
+    API.listRequests().then(r => { if (mine === asked.current) setPast(r.requests || []); }).catch(() => { });
   }, []);
   useEffect(() => {
     loadPast();
@@ -903,7 +913,8 @@ function MessengerScreen({ onNav }) {
   const push = async () => {
     setAsking(false); setSyncing(true);
     try { const r = await API.syncPush(Contacts.list()); setChain(r.ts); say("Backed up"); }
-    catch (e) { say(e.message, "error"); }
+    // e.message is already plain words (see api.js).
+    catch (e) { say(e.message || "Could not back up. Try again", "error"); }
     setSyncing(false);
   };
   const add = () => {
@@ -999,9 +1010,10 @@ function ChatScreen({ contact, onBack, onSaved }) {
   const [server, setServer] = useState(null); const [local, setLocal] = useState([]);
   const [down, setDown] = useState(false);
   const [toast, say] = useToast(3500); const endRef = useRef(null);
-  const [fees, setFees] = useState(null);
+  // undefined while the fee is being read, null when the read failed.
+  const [fees, setFees] = useState(undefined);
   const [saving, setSaving] = useState(false); const [name, setName] = useState("");
-  useEffect(() => { API.fees().then(setFees).catch(() => { }); }, []);
+  useEffect(() => { API.fees().then(setFees).catch(() => setFees(null)); }, []);
   const nobody = !!contact.nobody;
   const mine = useCallback((m) => threadKey(m) === (nobody ? NOBODY : contact.address), [contact.address, nobody]);
   const load = useCallback(() => {
@@ -1018,14 +1030,22 @@ function ChatScreen({ contact, onBack, onSaved }) {
   // What I just sent stays on screen until the server's own list carries it.
   const messages = useMemo(() => {
     const got = [...(server || [])].sort((a, b) => { const x = msgOrder(a), y = msgOrder(b); return x === y ? 0 : x - y; });
-    const waiting = local.filter(l => !got.some(s => s.sent && s.memo === l.memo && (!Number(s.datetime) || Number(s.datetime) >= l.at - 300)));
+    // Each thing the server lists stands in for one thing I sent, once: the
+    // same words sent twice need two records before both stop waiting.
+    const taken = new Set();
+    const waiting = local.filter(l => {
+      const i = got.findIndex((s, k) => !taken.has(k) && s.sent && s.memo === l.memo && (!Number(s.datetime) || Number(s.datetime) >= l.at - 300));
+      if (i < 0) return true;
+      taken.add(i); return false;
+    });
     return [...got, ...waiting];
   }, [server, local]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages.length]);
   const feeZec = fees?.messenger_fee_enabled && fees.msg_fee_zats > 0 ? fees.msg_fee_zats / 1e8 : 0;
   const sendMsg = async () => {
     const text = input.trim();
-    if (!text || sending) return;
+    // No send until the price of a message is known.
+    if (!text || sending || fees === undefined) return;
     // A message is a payment carrying a memo, so it needs spend authority too.
     if (viewOnly() && !canSpend()) { say("Send a payment once to unlock messages", "error"); return; }
     setSending(true);
@@ -1037,7 +1057,9 @@ function ChatScreen({ contact, onBack, onSaved }) {
       setInput("");
       if (r?.fee_zats) API.fees().then(setFees).catch(() => { });
     }
-    catch (e) { say(e.message, "error"); }
+    // e.message is already plain words: api.js writes every error for people
+    // (its plain(), DOWN and OFFLINE lines) and never passes engine text on.
+    catch (e) { say(e.message || "Could not send. Try again", "error"); }
     setSending(false);
   };
   const save = () => {
@@ -1045,7 +1067,7 @@ function ChatScreen({ contact, onBack, onSaved }) {
     Contacts.add(name.trim(), contact.address);
     setSaving(false); onSaved({ name: name.trim(), address: contact.address });
   };
-  const idle = sending || !input.trim();
+  const idle = sending || !input.trim() || fees === undefined;
   return (
     <div className="mp-fill">
       <Toast msg={toast.msg} type={toast.type} />
@@ -1073,7 +1095,10 @@ function ChatScreen({ contact, onBack, onSaved }) {
           const me = m.sent;
           const when = whenOf(m);
           const paid = Number(m.amount) > DUST_ZEC * 1.5;
-          const meta = [msgPending(m) ? "Sending" : when ? dayLabel(when) : "", paid ? `${me ? "with" : "came with"} ${Number(m.amount)} ZEC` : ""].filter(Boolean).join(", ");
+          // A send that failed moved nothing: it says so, and never shows a
+          // date or an amount as if it had arrived.
+          const failed = /^failed/i.test(String(m.status || ""));
+          const meta = failed ? "Did not send" : [msgPending(m) ? "Sending" : when ? dayLabel(when) : "", paid ? `${me ? "with" : "came with"} ${Number(m.amount)} ZEC` : ""].filter(Boolean).join(", ");
           return (
             <div key={(m.txid || "m") + i} style={{ marginBottom: 12, display: "flex", justifyContent: me ? "flex-end" : "flex-start" }}>
               <div style={{ maxWidth: "82%", padding: "10px 12px", border: `2px solid ${T.black}`, background: me ? T.blue : T.white, color: me ? T.white : T.black }}>
@@ -1096,7 +1121,7 @@ function ChatScreen({ contact, onBack, onSaved }) {
             </button>
           </div>
           <div className="mp-lbl-sm" style={{ padding: "8px 14px", textAlign: "center", borderTop: `2px solid ${T.black}`, letterSpacing: 1 }}>
-            {(DUST_ZEC + feeZec).toFixed(feeZec ? 5 : 4)} ZEC a message, plus the network fee
+            {fees === undefined ? "Reading the price of a message" : fees === null ? `${DUST_ZEC.toFixed(4)} ZEC a message, plus fees` : `${(DUST_ZEC + feeZec).toFixed(feeZec ? 5 : 4)} ZEC a message, plus the network fee`}
           </div>
         </div>
       )}

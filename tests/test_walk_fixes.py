@@ -230,3 +230,40 @@ class TestSellSwapNoTxid:
             run(m.swap_execute(m.SwapExecuteReq(swap_id="s3"), session()))
         assert e.value.status_code == 502
         assert m.swaps["s3"]["status"] == "DEPOSIT_SENT" and m.swaps["s3"]["unsure"] is True
+
+
+class TestSellSwapStaysUnsure:
+    def test_a_failure_with_no_named_reason_does_not_reopen_the_send(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        m.swaps["s4"] = {"id": "s4", "user_id": WN, "direction": "sell", "status": "READY_TO_SEND",
+                         "amount_units": "10000000", "deposit_address": "t1deposit", "quote": {}}
+        stub(monkeypatch, {"quicksend": HTTPException(500, detail="CLI error: something the engine said")})
+        with pytest.raises(HTTPException):
+            run(m.swap_execute(m.SwapExecuteReq(swap_id="s4"), session()))
+        assert m.swaps["s4"]["status"] == "DEPOSIT_SENT" and m.swaps["s4"]["unsure"] is True
+
+    def test_still_catching_up_reopens_it(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        m.swaps["s5"] = {"id": "s5", "user_id": WN, "direction": "sell", "status": "READY_TO_SEND",
+                         "amount_units": "10000000", "deposit_address": "t1deposit", "quote": {}}
+        stub(monkeypatch, {"quicksend": HTTPException(409, detail="Your wallet is still catching up with the network. Try again in a few minutes")})
+        with pytest.raises(HTTPException):
+            run(m.swap_execute(m.SwapExecuteReq(swap_id="s5"), session()))
+        assert m.swaps["s5"]["status"] == "READY_TO_SEND"
+
+
+class TestRequestAmountMatchNeedsProof:
+    def _open(self, now):
+        session()
+        m._save_requests(WN, [{"id": "q1", "address": "zs1fresh", "zats": 7_000_000, "zec": 0.07,
+                               "memo": "", "uri": "", "created": now, "paid": False, "txid": ""}])
+
+    def test_no_time_on_the_transfer_is_not_a_match(self, monkeypatch):
+        now = time.time(); self._open(now)
+        stub(monkeypatch, {"value_transfers": [{"kind": "received", "value": 7_000_000, "txid": "8" * 64}]})
+        assert run(m.request_list(session()))["requests"][0]["paid"] is False
+
+    def test_no_transaction_id_is_not_a_match(self, monkeypatch):
+        now = time.time(); self._open(now)
+        stub(monkeypatch, {"value_transfers": [{"kind": "received", "value": 7_000_000, "datetime": now + 30}]})
+        assert run(m.request_list(session()))["requests"][0]["paid"] is False

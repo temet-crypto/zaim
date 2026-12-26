@@ -1085,12 +1085,13 @@ add("GET", "/api/request/list", AUTH, ({ s }) => {
     if (r.paid) continue;
     for (const t of parsed) {
       if (!String(t.kind || "").toLowerCase().includes("receiv")) continue;
-      if (!OLD_API && t.txid && used.has(t.txid)) continue;
+      if (!OLD_API && !(t.recipient_address || t.address) && t.txid && used.has(t.txid)) continue;
       const tAddr = t.recipient_address || t.address || "";
       const val = Number.isFinite(Number(t.value)) ? Math.trunc(Number(t.value)) : 0;
       const when = Number(t.datetime) || 0;
-      const fresh = OLD_API || when === 0 || when >= r.created - 600;
-      if ((tAddr && tAddr === r.address) || (!tAddr && val === r.zats && fresh)) { r.paid = true; r.txid = t.txid || ""; if (r.txid) used.add(r.txid); break; }
+      const fresh = OLD_API || (when > 0 && !!t.txid && when >= r.created - 120);
+      const atAddress = tAddr && tAddr === r.address && (OLD_API || val >= r.zats);
+      if (atAddress || (!tAddr && val === r.zats && fresh)) { r.paid = true; r.txid = t.txid || ""; if (r.txid) used.add(r.txid); break; }
     }
   }
   return { requests: s.requests };

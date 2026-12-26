@@ -1953,7 +1953,7 @@ async def request_create(req: RequestCreateReq, session=Depends(get_session)):
     _save_requests(wn, lst[:50])
     return {"request": rec}
 
-REQUEST_CLOCK_SLACK = 600   # a block's time can trail the wall clock by minutes
+REQUEST_CLOCK_SLACK = 120   # a transfer's time can trail the request's clock a little
 
 def _tx_time(t):
     """A transfer's unix time, or 0 when the engine did not give one. zingo
@@ -2001,15 +2001,15 @@ async def request_list(session=Depends(get_session)):
                 # that arrived after the request was made. Without this, money
                 # received last month marked a new request for the same amount
                 # as paid the moment it was created.
-                # A transfer with no time at all (an engine that does not print
-                # one) keeps the old behaviour rather than never being matched.
+                # So it also needs a time (a transfer with none could be any
+                # age) and a transaction id that has not paid another request
+                # (one with none could be counted twice). "used" guards this
+                # weak match only: a transfer to a request's own address is
+                # that request's, even when one transaction pays two requests.
                 when = _tx_time(t)
-                # "used" guards this weak match only. A transfer to a request's
-                # own address is that request's, even when one transaction
-                # pays two requests through two outputs.
                 amt_hit = (not t_addr and val == r["zats"]
-                           and not (t.get("txid") and t.get("txid") in used)
-                           and (when == 0 or when >= float(r.get("created", 0)) - REQUEST_CLOCK_SLACK))
+                           and bool(t.get("txid")) and t.get("txid") not in used
+                           and when > 0 and when >= float(r.get("created", 0)) - REQUEST_CLOCK_SLACK)
                 if addr_hit or amt_hit:
                     r["paid"] = True
                     r["txid"] = t.get("txid", "")
@@ -2990,8 +2990,12 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
     try:
         result = await azec(wn, "quicksend", [json.dumps(outputs)])
     except HTTPException as e:
-        if e.status_code not in (502, 504):
-            _mark("READY_TO_SEND", False)   # refused before anything was built
+        # Refused before anything was built: the engine's own "not enough" or
+        # "still catching up" answers (400, 409), or a named failure from the
+        # proposal step. A status alone is not proof, so anything else stays
+        # sent and unsure.
+        if e.status_code in (400, 409) or any(k in str(e.detail) for k in PRE_BUILD_ERRORS):
+            _mark("READY_TO_SEND", False)
         wallet_cache.pop(wn, None)
         raise
     except Exception:
@@ -3010,7 +3014,10 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
         # MAXPAIN phantom-close lesson).
         if any(k.lower() in err_text.lower() for k in PRE_BUILD_ERRORS + ("Insufficient funds",)):
             _mark("READY_TO_SEND", False)
-            raise HTTPException(400, detail="Send failed. Nothing was broadcast: " + err_text)
+            print(f"[swap] send for {rec.get('id')} refused before build: {err_text}", flush=True)
+            if "insufficient" in err_text.lower():
+                raise HTTPException(400, detail="Not enough ZEC for this amount plus the network fee")
+            raise HTTPException(400, detail="The send did not start, so nothing left your wallet. Try again")
         # No txid and no reason given proves nothing either way: the answer
         # may only be in a shape this parser does not know. It stays sent and
         # unsure, so it cannot be sent again; the status poll settles it.

@@ -96,7 +96,9 @@ export default function AiTab({ aiReady, storeKey }) {
     apiGet("/ai/quote").then((q) => { setQuote(q); setQuoteDown(false); }).catch(() => setQuoteDown(true));
     if (aiReady) apiGet("/ai/balance")
       .then((r) => { setBalance(r.balance); setClosed(""); })
-      .catch((e) => setClosed(e.message || ""));
+      // The server's own words only when it refused (a 4xx written for
+      // people). Anything else is an outage, said plainly.
+      .catch((e) => setClosed(e.status && e.status < 500 ? (e.message || "") : "The AI is not answering right now. Try again in a minute"));
   };
   useEffect(refresh, [aiReady]);
 
@@ -200,13 +202,17 @@ export default function AiTab({ aiReady, storeKey }) {
         });
       } else {
         if (spendable < totalZats) throw new Error("AI balance too low. Top up first");
+        // The key that opens the answer is saved before anything is sent. With
+        // nowhere to save it, a paid answer could never be opened, so nothing
+        // is sent at all.
+        if (!storeKey) throw new Error("Sign in again to ask. This browser lost the key that opens answers");
         const addr = (await apiPost("/ai/address", {})).address;
         const { memos, ephSk, reqId } = await buildRequest({ question: q, convHash: convHash(convSecret), replyAddr: addr, relayPk: hexToBytes(quote.relay_pubkey) });
         // Persist the ephemeral key BEFORE broadcasting. Once the question is
         // on chain it has been paid for, and this key is the only thing that
         // can ever open the answer — a refresh here would strand it forever.
         const reqIdHex = hex(reqId);
-        if (storeKey) await savePending(reqIdHex, ephSk, { question: q, addr }, storeKey);
+        await savePending(reqIdHex, ephSk, { question: q, addr }, storeKey);
         sentReqId = reqIdHex;
         const r = await apiPost("/ai/send", { amount_zats: totalZats, memo_chunks_b64: memos.map(b64) });
         mine.status = "confirmed";
@@ -234,7 +240,7 @@ export default function AiTab({ aiReady, storeKey }) {
         // Only words written for people reach the bubble (this screen's own,
         // or the server's refusal); a sealing or packing error is ours to
         // log, not theirs to read.
-        const ours = refused || /balance too low/i.test(said);
+        const ours = refused || /balance too low|sign in again/i.test(said);
         set({ status: "failed", text: ours ? said : "That did not send. Nothing was charged" });
       }
     }
@@ -403,7 +409,7 @@ export default function AiTab({ aiReady, storeKey }) {
               <div style={{ display: "inline-block", lineHeight: 0 }}>
                 {aiAddr ? <QRCodeSVG value={`zcash:${aiAddr}`} size={168} /> : <div style={{ width: 168, height: 168, background: T.faint }} aria-busy="true" aria-label="Loading the address" />}
               </div>
-              <div className="mp-mono" style={{ fontSize: 11, textAlign: "left", marginTop: 12, minHeight: 34 }}>{aiAddr}</div>
+              <div className="mp-mono" style={{ fontSize: 11, textAlign: "left", marginTop: 12, minHeight: 34, overflowWrap: "anywhere" }}>{aiAddr}</div>
               {aiAddr && <div style={{ marginTop: 12 }}><CopyLink text={aiAddr} label="Copy address" /></div>}
             </div>
             <div className="mp-note" style={{ marginTop: 12 }}>Send from a shielded wallet. Exchanges cannot send here</div>

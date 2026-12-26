@@ -117,7 +117,6 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Vaults" && (<>
-        {vaults.length > 1 && <div className="mp-band mp-band-w"><span className="mp-note">{vaults.length} vaults in all</span></div>}
         {vaults.length === 0 && <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">No vaults yet.</span></div>}
         {vaults.map(v => (
           <div key={v.id} className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
