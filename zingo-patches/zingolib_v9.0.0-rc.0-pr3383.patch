@@ -1,0 +1,926 @@
+zingolib PR #3383 (head ff937d1e81, open, not merged on 2026-12-26):
+"fix(migration): rebuild and sign parts for the branch in force".
+Applied after zingolib_v9.0.0-rc.0.patch. Upstream's code and tests, plus
+changelog lines written for the release candidate, named constants in place
+of bare numbers, shared test helpers, test expects that state their
+invariant, and one more test: a part mined in the last NU7 block stays
+confirmed after NU8.
+
+diff --git a/crates/pepper-sync/CHANGELOG.md b/crates/pepper-sync/CHANGELOG.md
+index 6a11e3f..4bc9e37 100644
+--- a/crates/pepper-sync/CHANGELOG.md
++++ b/crates/pepper-sync/CHANGELOG.md
+@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ## [Unreleased]
+ 
+ ### Added
++- `last_mineable_height` returns the highest block that can mine a
++  transaction, from its expiry height and from the end of the consensus
++  branch it commits to.
+ 
+ ### Changed
+ 
+@@ -16,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ### Removed
+ 
+ ### Fixed
++- A pending transaction becomes `Failed`, and its notes spendable again, once
++  the wallet has scanned to the end of the consensus branch it commits to,
++  when that end comes before its expiry height. It stayed pending until its
++  expiry height.
+ 
+ ## [0.8.0] - 2026-12-17
+ 
+diff --git a/crates/pepper-sync/src/lib.rs b/crates/pepper-sync/src/lib.rs
+index 2382694..1a2fe4e 100644
+--- a/crates/pepper-sync/src/lib.rs
++++ b/crates/pepper-sync/src/lib.rs
+@@ -117,6 +117,7 @@ pub mod wallet;
+ pub(crate) mod witness;
+ 
+ pub use sync::add_scan_targets;
++pub use sync::last_mineable_height;
+ pub use sync::reset_spends;
+ pub use sync::scan_pending_transaction;
+ pub use sync::set_transactions_failed;
+diff --git a/crates/pepper-sync/src/sync.rs b/crates/pepper-sync/src/sync.rs
+index 7ed5ab9..67cdbdc 100644
+--- a/crates/pepper-sync/src/sync.rs
++++ b/crates/pepper-sync/src/sync.rs
+@@ -17,7 +17,7 @@ use incrementalmerkletree::{Marking, Retention};
+ use orchard::tree::MerkleHashOrchard;
+ use shardtree::store::ShardStore;
+ use zcash_keys::keys::UnifiedFullViewingKey;
+-use zcash_primitives::transaction::{Transaction, TxId};
++use zcash_primitives::transaction::{Transaction, TxId, TxVersion};
+ use zcash_protocol::consensus::{self, BlockHeight};
+ use zcash_protocol::{PoolType, ShieldedPool};
+ use zip32::AccountId;
+@@ -594,7 +594,7 @@ where
+         }
+ 
+         if new_blocks_mined || reorg_occured {
+-            expire_transactions(&mut *wallet.write().await)?;
++            expire_transactions(consensus_parameters, &mut *wallet.write().await)?;
+ 
+             repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
+         }
+@@ -640,7 +640,7 @@ where
+                                     }),
+                             );
+                         }
+-                        expire_transactions(&mut *wallet_guard)?;
++                        expire_transactions(consensus_parameters, &mut *wallet_guard)?;
+                         publish_sync_status(&*wallet_guard, &progress).await?;
+                         wallet_guard.set_save_flag().map_err(SyncError::WalletError)?;
+                         drop(wallet_guard);
+@@ -725,7 +725,7 @@ where
+         }
+     }
+ 
+-    expire_transactions(&mut *wallet.write().await)?;
++    expire_transactions(consensus_parameters, &mut *wallet.write().await)?;
+ 
+     tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
+     // shutdown workers and loader
+@@ -2776,15 +2776,44 @@ where
+     Ok(())
+ }
+ 
+-/// Transaction status will be set to `Failed` if it's still unconfirmed when the wallet's fully scanned height
+-/// reaches its expiry height.
++// ZIP-203: a transaction with this expiry height stays mineable at every height.
++const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
++const ONE_BLOCK: u32 = 1;
++
++/// Returns the highest block that can mine `transaction`, the lower of its expiry height and the last block of the
++/// consensus branch it commits to, or `None` if neither bounds it.
+ ///
+-/// Transactions with an expiry height of 0 never expire (ZIP-203).
++/// - An expiry height of 0 never expires (ZIP-203).
++/// - A Sprout, version 3 or version 4 transaction carries its consensus branch only in its signature hash, so its
++///   expiry height alone bounds it.
++pub fn last_mineable_height(
++    consensus_parameters: &impl consensus::Parameters,
++    transaction: &Transaction,
++) -> Option<BlockHeight> {
++    let expiry_height = Some(transaction.expiry_height()).filter(|height| *height != NO_EXPIRY);
++    let branch_end = match transaction.version() {
++        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => None,
++        _ => transaction
++            .consensus_branch_id()
++            .height_bounds(consensus_parameters)
++            .and_then(|(_, next_activation)| next_activation)
++            .map(|next_activation| next_activation - ONE_BLOCK),
++    };
++
++    expiry_height.into_iter().chain(branch_end).min()
++}
++
++/// Transaction status will be set to `Failed` if it's still unconfirmed when the wallet's fully scanned height
++/// reaches its [`last_mineable_height`].
+ ///
+ /// A transaction mined in a block that is not yet scanned is never marked `Failed`, so this is safe to call at any
+ /// point of a sync session.
+-fn expire_transactions<W>(wallet: &mut W) -> Result<(), SyncError<W::Error>>
++fn expire_transactions<P, W>(
++    consensus_parameters: &P,
++    wallet: &mut W,
++) -> Result<(), SyncError<W::Error>>
+ where
++    P: consensus::Parameters,
+     W: SyncWallet + SyncTransactions,
+ {
+     let Some(fully_scanned_height) = wallet
+@@ -2801,10 +2830,9 @@ where
+     let expired_txids = wallet_transactions
+         .values()
+         .filter(|transaction| {
+-            let expiry_height = transaction.transaction().expiry_height();
+             transaction.status().is_pending()
+-                && expiry_height > BlockHeight::from_u32(0)
+-                && fully_scanned_height >= expiry_height
++                && last_mineable_height(consensus_parameters, transaction.transaction())
++                    .is_some_and(|height| fully_scanned_height >= height)
+         })
+         .map(super::wallet::TransactionRecord::txid)
+         .collect::<Vec<_>>();
+@@ -4574,11 +4602,13 @@ mod test {
+         use std::collections::HashMap;
+ 
+         use zcash_protocol::TxId;
+-        use zcash_protocol::consensus::BlockHeight;
++        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
++        use zl_common::blockchain::local_network;
+         use zl_common::status::ConfirmationStatus;
+ 
++        use super::NETWORK;
+         use crate::mocks::{MockWallet, MockWalletBuilder};
+-        use crate::sync::{ScanPriority, ScanRange, expire_transactions};
++        use crate::sync::{NO_EXPIRY, ONE_BLOCK, ScanPriority, ScanRange, expire_transactions};
+         use crate::wallet::{SyncState, TransactionRecord};
+ 
+         const UNSCANNED_START: u32 = 51;
+@@ -4644,6 +4674,10 @@ mod test {
+                 .status()
+         }
+ 
++        fn expire(network: &impl Parameters, wallet: &mut MockWallet) {
++            expire_transactions(network, wallet).expect("the mock wallet's storage never fails");
++        }
++
+         #[test]
+         fn pending_transaction_past_expiry_is_failed() {
+             let txid = TxId::from_bytes([1; 32]);
+@@ -4654,7 +4688,7 @@ mod test {
+             );
+             let mut wallet = wallet_at_height(100, vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+@@ -4672,7 +4706,7 @@ mod test {
+             );
+             let mut wallet = wallet_at_height(100, vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+@@ -4680,6 +4714,44 @@ mod test {
+             ));
+         }
+ 
++        // The test record commits to the NU6.3 branch.
++        #[test]
++        fn pending_transaction_is_failed_once_its_consensus_branch_ends() {
++            const NU6_3_ACTIVATION: u32 = 1;
++            const NU7_ACTIVATION: u32 = 100;
++            const LAST_NU6_3_BLOCK: u32 = NU7_ACTIVATION - ONE_BLOCK;
++            const TRANSMITTED_AT: BlockHeight = BlockHeight::from_u32(61);
++            const EXPIRY_AFTER_THE_BRANCH: BlockHeight = BlockHeight::from_u32(5_000);
++            const TXID_BYTES: [u8; 32] = [1; 32];
++            let network = local_network(&[
++                (NetworkUpgrade::Nu6_3, NU6_3_ACTIVATION),
++                (NetworkUpgrade::Nu7, NU7_ACTIVATION),
++            ]);
++
++            for expiry_height in [NO_EXPIRY, EXPIRY_AFTER_THE_BRANCH] {
++                for (scanned_height, fails) in [
++                    (LAST_NU6_3_BLOCK - ONE_BLOCK, false),
++                    (LAST_NU6_3_BLOCK, true),
++                ] {
++                    let txid = TxId::from_bytes(TXID_BYTES);
++                    let transaction = TransactionRecord::new_for_test_with_expiry(
++                        txid,
++                        ConfirmationStatus::Transmitted(TRANSMITTED_AT),
++                        expiry_height,
++                    );
++                    let mut wallet = wallet_at_height(scanned_height, vec![transaction]);
++
++                    expire(&network, &mut wallet);
++
++                    assert_eq!(
++                        transaction_status(&wallet, txid).is_failed(),
++                        fails,
++                        "expiry {expiry_height}, scanned to {scanned_height}"
++                    );
++                }
++            }
++        }
++
+         #[test]
+         fn zero_expiry_transaction_never_expires() {
+             // ZIP-203: an expiry height of 0 means the transaction never expires.
+@@ -4687,11 +4759,11 @@ mod test {
+             let transaction = TransactionRecord::new_for_test_with_expiry(
+                 txid,
+                 ConfirmationStatus::Mempool(BlockHeight::from_u32(61)),
+-                BlockHeight::from_u32(0),
++                NO_EXPIRY,
+             );
+             let mut wallet = wallet_at_height(1_000_000, vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+@@ -4709,7 +4781,7 @@ mod test {
+             );
+             let mut wallet = wallet_with_unscanned_range(vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+@@ -4727,7 +4799,7 @@ mod test {
+             );
+             let mut wallet = wallet_with_unscanned_range(vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+@@ -4745,7 +4817,7 @@ mod test {
+             );
+             let mut wallet = wallet_at_height(100, vec![transaction]);
+ 
+-            expire_transactions(&mut wallet).unwrap();
++            expire(&NETWORK, &mut wallet);
+ 
+             assert!(matches!(
+                 transaction_status(&wallet, txid),
+diff --git a/crates/zingolib/CHANGELOG.md b/crates/zingolib/CHANGELOG.md
+index 572e1ce..4de47ef 100644
+--- a/crates/zingolib/CHANGELOG.md
++++ b/crates/zingolib/CHANGELOG.md
+@@ -15,12 +15,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+   sends. Every other send keeps `OvkPolicy::Sender`.
+ 
+ ### Changed
++- **Breaking:** `wallet::migration::ChainView` requires
++  `transaction_last_mineable_height`.
+ 
+ ### Deprecated
+ 
+ ### Removed
+ 
+ ### Fixed
++- A scheduled migration part sent from the block before a network upgrade
++  activates on, inside a window that opened before it, commits to the new
++  consensus branch, at every upgrade. `transmission_target` covered NU7
++  alone, from the activation block on. At NU8 such a part committed to the
++  NU7 branch, the network refused it, and its note stayed out of the balance
++  until the part expired, one to two months later.
++- Reconciliation rebuilds a part once the wallet has scanned to the last
++  block that can mine its transaction, the lower of its expiry height and the
++  end of the consensus branch it commits to. It waited for the expiry height.
++  A part that release 8.0.0 sent after NU8 activated is rebuilt once the
++  wallet has synced past the activation and reconciles.
+ 
+ ## [9.0.0] - 2026-12-17
+ 
+diff --git a/crates/zingolib/src/lightclient/migrate.rs b/crates/zingolib/src/lightclient/migrate.rs
+index a069e3b..662372e 100644
+--- a/crates/zingolib/src/lightclient/migrate.rs
++++ b/crates/zingolib/src/lightclient/migrate.rs
+@@ -2947,16 +2947,20 @@ mod tests {
+         }
+ 
+         /// A part whose window straddles the NU7 activation is built against
+-        /// the activation once the chain has crossed it, so its transaction
+-        /// commits to the branch the network validates; built below the
+-        /// activation it targets the window's boundary.
++        /// the activation once the next block activates it, so its transaction
++        /// commits to the branch the network validates; built below that it
++        /// targets the window's boundary.
+         #[test]
+         fn a_straddling_window_builds_against_the_activation_once_crossed() {
++            use crate::wallet::migration::schedule::ONE_BLOCK;
+             use shardtree::store::ShardStore as _;
+             use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+             const ACTIVATION: u32 = 1_000;
++            const LAST_BLOCK_BELOW: u32 = ACTIVATION - ONE_BLOCK;
++            const PAST_THE_ACTIVATION: u32 = 1_200;
+             // Boundary 864 opens the last bucket below the activation, and the
+             // grid's next boundary is 1_296.
++            const WINDOW_BOUNDARY: u32 = 864;
+             let heights = || {
+                 crate::LocalNetwork::new(&[
+                     (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+@@ -2964,14 +2968,19 @@ mod tests {
+                 ])
+                 .expect("activation steps ascend")
+             };
+-            for (tip, expected_target) in
+-                [(999u32, 865u32), (1_000, ACTIVATION), (1_200, ACTIVATION)]
+-            {
++            for (tip, expected_target) in [
++                (LAST_BLOCK_BELOW - ONE_BLOCK, WINDOW_BOUNDARY + ONE_BLOCK),
++                (LAST_BLOCK_BELOW, ACTIVATION),
++                (PAST_THE_ACTIVATION, ACTIVATION),
++            ] {
+                 let (mut wallet, bound_note) = wallet_with_migration_note_on(tip, heights());
+                 let params = MigrationParams::provisional(wallet.chain_type());
+                 let grid = params.grid(wallet.chain_type());
+                 let window = grid.index_of(BlockHeight::from_u32(tip));
+-                assert_eq!(grid.boundary_of(window), BlockHeight::from_u32(864));
++                assert_eq!(
++                    grid.boundary_of(window),
++                    BlockHeight::from_u32(WINDOW_BOUNDARY)
++                );
+                 // A checkpoint the anchor boundary can reach, holding the
+                 // bound note, so the build captures a real witness; the
+                 // builder checkpoints at the tip alone.
+diff --git a/crates/zingolib/src/lightclient/mock_chain_tests/twins.rs b/crates/zingolib/src/lightclient/mock_chain_tests/twins.rs
+index 263cbe9..c468300 100644
+--- a/crates/zingolib/src/lightclient/mock_chain_tests/twins.rs
++++ b/crates/zingolib/src/lightclient/mock_chain_tests/twins.rs
+@@ -14,6 +14,7 @@ mod bound_note_reservation;
+ mod faucet_recipient_default_in_one_chain;
+ mod immediate_migration;
+ mod mempool_spend_accounting;
++mod migration_part_across_nu8;
+ mod moved_from_regtest;
+ mod received_mempool_status;
+ mod rescan_self_send;
+diff --git a/crates/zingolib/src/lightclient/mock_chain_tests/twins/migration_part_across_nu8.rs b/crates/zingolib/src/lightclient/mock_chain_tests/twins/migration_part_across_nu8.rs
+new file mode 100644
+index 0000000..bdd3f21
+--- /dev/null
++++ b/crates/zingolib/src/lightclient/mock_chain_tests/twins/migration_part_across_nu8.rs
+@@ -0,0 +1,251 @@
++use pepper_sync::wallet::{NoteInterface as _, OrchardNote, OutputInterface as _};
++use zcash_primitives::transaction::TxId;
++use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
++use zcash_protocol::local_consensus::LocalNetwork;
++use zcash_protocol::{PoolType, ShieldedPool};
++
++use super::{blocks_to_reach, confirmed_balance, funded_client};
++use crate::lightclient::LightClient;
++use crate::testutils::migration::inject_scheduled_migration;
++use crate::testutils::mock_indexer::{MockChain, MockNet};
++use crate::wallet::migration::schedule::ONE_BLOCK;
++use crate::wallet::migration::{BucketGrid, MigrationParams, PartRecord, PartState};
++
++const NU6_2_ACTIVATION: u32 = 1;
++const IRONWOOD_ACTIVATION: u32 = 20;
++const NU7_ACTIVATION: u32 = 21;
++// inside the window the grid opens at 1_296 and closes at 1_728
++const NU8_ACTIVATION: u32 = 1_350;
++const LAST_NU7_BLOCK: u32 = NU8_ACTIVATION - ONE_BLOCK;
++const BLOCKS_PAST_A_BOUNDARY: u32 = 2;
++const NO_EXTRA_BLOCKS: u32 = 0;
++const ONE_WINDOW: u64 = 1;
++const ONE_PART: usize = 1;
++const DENOMINATION: u64 = 1_000_000;
++
++struct PartInTheNu8Window {
++    net: MockNet,
++    client: LightClient,
++    params: MigrationParams,
++    grid: BucketGrid,
++}
++
++fn bound_value(params: &MigrationParams) -> u64 {
++    DENOMINATION + params.part_fee
++}
++
++fn opened(grid: &BucketGrid, window: u64) -> u32 {
++    u32::from(grid.boundary_of(window)) + BLOCKS_PAST_A_BOUNDARY
++}
++
++/// - Mines empty blocks on the mock chain until its tip reaches `height`.
++async fn mine_to(net: &MockNet, height: u32) {
++    let mut chain = net.chain.write().await;
++    if let Some(blocks) = blocks_to_reach(chain.tip(), height) {
++        chain.mine_empty_blocks(blocks);
++    }
++}
++
++/// - Mines the mock chain's mempool into one block.
++async fn mine_mempool(net: &MockNet) -> u32 {
++    let mut chain = net.chain.write().await;
++    chain.mine_mempool();
++    chain.tip()
++}
++
++/// - Syncs the wallet with the mock chain.
++async fn sync(client: &mut LightClient) {
++    client
++        .sync_and_await()
++        .await
++        .expect("the mock chain serves every block it mined");
++}
++
++/// - Mines empty blocks on the mock chain until its tip reaches `height`.
++/// - Syncs the wallet with the mock chain.
++async fn mine_to_and_sync(net: &MockNet, client: &mut LightClient, height: u32) {
++    mine_to(net, height).await;
++    sync(client).await;
++}
++
++/// - Builds, signs and sends every part due at the wallet's height.
++async fn transmit(client: &mut LightClient) -> Vec<TxId> {
++    client
++        .transmit_due_parts()
++        .await
++        .expect("the synced wallet holds each due part's note and its witness")
++}
++
++async fn part(client: &LightClient) -> PartRecord {
++    client
++        .wallet()
++        .read()
++        .await
++        .migration
++        .as_ref()
++        .and_then(|migration| migration.parts.first())
++        .cloned()
++        .expect("the injected migration holds its one part")
++}
++
++/// - Reconciles the wallet's migration.
++async fn reconcile(client: &mut LightClient) {
++    client
++        .reconcile_migration()
++        .await
++        .expect("a synced wallet reconciles");
++}
++
++/// - Reconciles the wallet's migration.
++/// - Asserts that its part is confirmed and that the Ironwood pool holds the denomination.
++async fn assert_confirmed(client: &mut LightClient) {
++    reconcile(client).await;
++    let state = part(client).await.state;
++    assert!(matches!(state, PartState::Confirmed { .. }), "{state:?}");
++    assert_eq!(
++        confirmed_balance(client, ShieldedPool::Ironwood).await,
++        DENOMINATION
++    );
++}
++
++/// - Mines the mock chain's mempool into one block.
++/// - Syncs the wallet with the mock chain.
++/// - Reconciles the wallet's migration.
++/// - Asserts that its part is confirmed and that the Ironwood pool holds the denomination.
++async fn assert_the_part_confirms(net: &MockNet, client: &mut LightClient) {
++    mine_mempool(net).await;
++    sync(client).await;
++    assert_confirmed(client).await;
++}
++
++/// - Launches a mock chain that activates NU8 inside a window, and funds a wallet on it.
++/// - Schedules one part in the window that NU8 activates in.
++/// - Syncs the wallet to the boundary that opens the window.
++async fn a_part_in_the_nu8_window() -> PartInTheNu8Window {
++    let height = BlockHeight::from_u32;
++    let heights = LocalNetwork::new(&[
++        (NetworkUpgrade::Nu6_2, height(NU6_2_ACTIVATION)),
++        (NetworkUpgrade::Nu6_3, height(IRONWOOD_ACTIVATION)),
++        (NetworkUpgrade::Nu7, height(NU7_ACTIVATION)),
++        (NetworkUpgrade::Nu8, height(NU8_ACTIVATION)),
++    ])
++    .expect("the steps activate the upgrades in order");
++    let mut net = MockNet::launch_with(MockChain::with_activation_heights(heights)).await;
++    let params = MigrationParams::provisional(net.chain_type());
++    let grid = params.grid(net.chain_type());
++    let window = grid.index_of(height(NU8_ACTIVATION));
++    let anchor_window = window - ONE_WINDOW;
++
++    let mut client = funded_client(
++        &mut net,
++        &[(PoolType::ORCHARD, bound_value(&params))],
++        NO_EXTRA_BLOCKS,
++    )
++    .await;
++    #[cfg(feature = "nym")]
++    client.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
++    let bound = client
++        .wallet()
++        .read()
++        .await
++        .wallet_transactions
++        .values()
++        .flat_map(OrchardNote::transaction_outputs)
++        .map(|note| {
++            let nullifier = note.nullifier().expect("scanned notes carry nullifiers");
++            (DENOMINATION, note.output_id(), nullifier.to_bytes())
++        })
++        .collect();
++    // the wallet witnesses the anchor boundary as it syncs past it
++    mine_to_and_sync(&net, &mut client, opened(&grid, anchor_window)).await;
++    inject_scheduled_migration(
++        &client,
++        params.clone(),
++        bound,
++        Some(window),
++        Some(anchor_window),
++    )
++    .await;
++    mine_to_and_sync(&net, &mut client, opened(&grid, window)).await;
++    PartInTheNu8Window {
++        net,
++        client,
++        params,
++        grid,
++    }
++}
++
++#[tokio::test]
++async fn a_part_sent_after_nu8_activates_inside_its_window_confirms() {
++    // the next block is the first that NU8 rules validate
++    for tip in [LAST_NU7_BLOCK, NU8_ACTIVATION] {
++        let PartInTheNu8Window {
++            net, mut client, ..
++        } = a_part_in_the_nu8_window().await;
++        mine_to_and_sync(&net, &mut client, tip).await;
++
++        assert_eq!(
++            transmit(&mut client).await.len(),
++            ONE_PART,
++            "the server refused the part at tip {tip}"
++        );
++        assert_the_part_confirms(&net, &mut client).await;
++    }
++}
++
++#[tokio::test]
++async fn a_part_signed_before_nu8_and_never_mined_is_rebuilt_once_nu8_activates() {
++    let PartInTheNu8Window {
++        net,
++        mut client,
++        params,
++        grid,
++    } = a_part_in_the_nu8_window().await;
++    net.chain.write().await.reject_all_sends = true;
++    assert!(transmit(&mut client).await.is_empty());
++    assert_eq!(part(&client).await.state, PartState::Signed);
++    net.chain.write().await.reject_all_sends = false;
++
++    mine_to_and_sync(&net, &mut client, NU8_ACTIVATION).await;
++    assert_eq!(
++        confirmed_balance(&client, ShieldedPool::Orchard).await,
++        bound_value(&params),
++        "the dead transaction still holds the note"
++    );
++    reconcile(&mut client).await;
++    let rebuilt = part(&client).await;
++    assert_eq!(rebuilt.state, PartState::Assigned);
++
++    let window = rebuilt.bucket_index.expect("an assigned part has a window");
++    mine_to_and_sync(&net, &mut client, opened(&grid, window)).await;
++    assert_eq!(transmit(&mut client).await.len(), ONE_PART);
++    assert_the_part_confirms(&net, &mut client).await;
++}
++
++#[tokio::test]
++async fn a_part_mined_in_the_last_nu7_block_stays_confirmed_after_nu8_activates() {
++    const NO_ORCHARD_FUNDS: u64 = 0;
++    let PartInTheNu8Window {
++        net, mut client, ..
++    } = a_part_in_the_nu8_window().await;
++    // the next block is the last that NU7 rules validate
++    mine_to_and_sync(&net, &mut client, LAST_NU7_BLOCK - ONE_BLOCK).await;
++    assert_eq!(
++        transmit(&mut client).await.len(),
++        ONE_PART,
++        "the server refused the part below the last NU7 block"
++    );
++    assert_eq!(
++        mine_mempool(&net).await,
++        LAST_NU7_BLOCK,
++        "the last NU7 block holds the part"
++    );
++    // the wallet's first sync after the part was mined reaches the first NU8 block
++    mine_to_and_sync(&net, &mut client, NU8_ACTIVATION).await;
++    assert_confirmed(&mut client).await;
++    assert_eq!(
++        confirmed_balance(&client, ShieldedPool::Orchard).await,
++        NO_ORCHARD_FUNDS,
++        "the note the part spent stays spent"
++    );
++}
+diff --git a/crates/zingolib/src/wallet/migration/parts.rs b/crates/zingolib/src/wallet/migration/parts.rs
+index b97be50..b1c1f9f 100644
+--- a/crates/zingolib/src/wallet/migration/parts.rs
++++ b/crates/zingolib/src/wallet/migration/parts.rs
+@@ -808,8 +808,8 @@ impl crate::wallet::LightWallet {
+         // and is legal at any retained boundary above the part's own note.
+         // Deriving the target from the anchor was what made a pre-activation
+         // anchor look like a consensus problem (ADR 0014, ADR 0018). A window
+-        // that straddles the NU7 activation targets the activation once the
+-        // chain has crossed it (`transmission_target`).
++        // that straddles a network upgrade targets the activation once the
++        // next block is on the new branch (`transmission_target`).
+         let now_height = self
+             .sync_state
+             .last_known_chain_height()
+diff --git a/crates/zingolib/src/wallet/migration/reconcile.rs b/crates/zingolib/src/wallet/migration/reconcile.rs
+index 000f3c1..64854f3 100644
+--- a/crates/zingolib/src/wallet/migration/reconcile.rs
++++ b/crates/zingolib/src/wallet/migration/reconcile.rs
+@@ -48,6 +48,10 @@ pub trait ChainView {
+     /// The height a transaction confirmed at, if it did.
+     fn transaction_confirmed_height(&self, txid: &TxId) -> Option<BlockHeight>;
+ 
++    /// The highest block that can mine a transaction the wallet holds, from
++    /// its expiry and from the end of the consensus branch it commits to.
++    fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight>;
++
+     /// Whether a transaction is recorded as failed (rejected or expired).
+     fn transaction_failed(&self, txid: &TxId) -> bool;
+ 
+@@ -77,7 +81,8 @@ pub enum PartClass {
+         /// The expiry height being waited out.
+         expiry: BlockHeight,
+     },
+-    /// Its transaction reached expiry unmined.
++    /// Its transaction reached its expiry, or the end of its consensus
++    /// branch, before any block mined it.
+     Expired,
+     /// Its bound note was spent outside the migration.
+     Invalidated,
+@@ -373,17 +378,21 @@ fn classify(
+     };
+ 
+     // Expiry: a signed-or-broadcast transaction is condemned as dead only
+-    // on complete evidence. The Spend-Evidence Ceiling must reach the
+-    // expiry, so every block the transaction could have mined in has been
+-    // scanned with its nullifiers mapped. Judging against the chain tip
++    // on complete evidence. The Spend-Evidence Ceiling must reach the last
++    // height that can mine it, so every block the transaction could have
++    // mined in has been scanned with its nullifiers mapped. Judging against the chain tip
+     // here condemned parts whose exonerating spend sat in the unscanned
+     // gap (issue #2493, finding 8).
+     if matches!(part.state, PartState::Signed | PartState::Broadcast)
+-        && part.expiry_height.is_some_and(|expiry_height| {
+-            chain
+-                .spend_evidence_ceiling()
+-                .is_some_and(|evidence| evidence >= expiry_height)
+-        })
++        && part
++            .txid
++            .and_then(|txid| chain.transaction_last_mineable_height(&txid))
++            .or(part.expiry_height)
++            .is_some_and(|last_mineable_height| {
++                chain
++                    .spend_evidence_ceiling()
++                    .is_some_and(|evidence| evidence >= last_mineable_height)
++            })
+     {
+         report
+             .actions
+@@ -462,6 +471,12 @@ impl ChainView for crate::wallet::LightWallet {
+             .and_then(|transaction| transaction.status().get_confirmed_height())
+     }
+ 
++    fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight> {
++        self.wallet_transactions.get(txid).and_then(|transaction| {
++            pepper_sync::last_mineable_height(&self.chain_type, transaction.transaction())
++        })
++    }
++
+     fn transaction_failed(&self, txid: &TxId) -> bool {
+         // An absent record is *unknown*, not failed: after a restore from
+         // backup an in-flight split transaction has no wallet record yet may
+@@ -499,6 +514,7 @@ mod tests {
+     use super::super::{ConsentBinding, MigrationParams, SigningStrategy};
+     use super::*;
+     use crate::config::ChainType;
++    use crate::wallet::migration::schedule::ONE_BLOCK;
+     use std::collections::HashMap;
+ 
+     struct MockChainView {
+@@ -506,6 +522,7 @@ mod tests {
+         spend_evidence: Option<BlockHeight>,
+         note_spends: HashMap<OutputId, (TxId, Option<BlockHeight>)>,
+         confirmed: HashMap<TxId, BlockHeight>,
++        last_mineable: HashMap<TxId, BlockHeight>,
+         failed: Vec<TxId>,
+         orchard_spendable: u64,
+     }
+@@ -519,6 +536,7 @@ mod tests {
+                 spend_evidence: Some(BlockHeight::from_u32(10_000)),
+                 note_spends: HashMap::new(),
+                 confirmed: HashMap::new(),
++                last_mineable: HashMap::new(),
+                 failed: Vec::new(),
+                 orchard_spendable: 0,
+             }
+@@ -542,6 +560,9 @@ mod tests {
+         fn transaction_confirmed_height(&self, txid: &TxId) -> Option<BlockHeight> {
+             self.confirmed.get(txid).copied()
+         }
++        fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight> {
++            self.last_mineable.get(txid).copied()
++        }
+         fn transaction_failed(&self, txid: &TxId) -> bool {
+             self.failed.contains(txid)
+         }
+@@ -835,6 +856,37 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_part_is_rebuilt_once_no_block_can_mine_its_transaction() {
++        const PART_ID: u32 = 0;
++        const TXID_BYTES: [u8; 32] = [9; 32];
++        const EXPIRY_HEIGHT: u32 = 20_000;
++        const LAST_MINEABLE: u32 = 9_500;
++        let txid = TxId::from_bytes(TXID_BYTES);
++        let mut part = assigned_part(PART_ID, TIP_BUCKET);
++        part.mark_signed(txid, BlockHeight::from_u32(EXPIRY_HEIGHT), None)
++            .expect("an assigned part takes its signed transaction");
++        let state = scheduled_state(vec![part]);
++
++        for (evidence, class) in [
++            (LAST_MINEABLE - ONE_BLOCK, PartClass::OnTrack),
++            (LAST_MINEABLE, PartClass::Expired),
++        ] {
++            let chain = MockChainView {
++                spend_evidence: Some(BlockHeight::from_u32(evidence)),
++                last_mineable: HashMap::from([(txid, BlockHeight::from_u32(LAST_MINEABLE))]),
++                ..Default::default()
++            };
++            assert_eq!(
++                reconcile(&state, &chain)
++                    .assessments
++                    .first()
++                    .map(|assessment| assessment.class),
++                Some(class)
++            );
++        }
++    }
++
+     #[test]
+     fn external_spend_invalidates_and_replans() {
+         let state = scheduled_state(vec![assigned_part(0, TIP_BUCKET + 1)]);
+diff --git a/crates/zingolib/src/wallet/migration/schedule.rs b/crates/zingolib/src/wallet/migration/schedule.rs
+index 6732072..162ff55 100644
+--- a/crates/zingolib/src/wallet/migration/schedule.rs
++++ b/crates/zingolib/src/wallet/migration/schedule.rs
+@@ -18,7 +18,7 @@
+ 
+ use pepper_sync::wallet::PoolActivation;
+ use zcash_protocol::consensus::{
+-    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
++    BlockHeight, BranchId, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
+ };
+ use zcash_protocol::zip318::{AnchorGrid, BlockSpacing};
+ 
+@@ -246,26 +246,23 @@ impl BucketGrid {
+     }
+ }
+ 
++// A block's successor sits one height above it.
++pub(crate) const ONE_BLOCK: u32 = 1;
++
+ /// The target height of a part transmitting in `window`, as of `now_height`:
+ /// the block after the window's boundary, which selects the consensus branch
+ /// the transaction commits to.
+ ///
+-/// The last bucket below the NU7 activation runs past it, since the grid's
+-/// next boundary is the first multiple of `3·M` at or above the activation,
+-/// so a part transmitting in that window after the chain has crossed the
+-/// activation would commit to the branch the network no longer validates.
+-/// Once `now_height` is at or above the activation the target is the
+-/// activation itself, the lowest height on the branch that validates the
+-/// transaction; below it the window's boundary stands, and a part signed
+-/// before the activation and still untransmitted when it passes is rebuilt
+-/// by reconciliation, as any part whose transaction the network refuses.
++/// A network upgrade can activate inside a window, and the block after the
++/// boundary then lies on a branch the network no longer validates. The target
++/// is therefore at or above the activation of the branch in force at the next
++/// block, the earliest height that can mine the transaction.
+ #[must_use]
+ pub fn transmission_target(window: u64, now_height: BlockHeight, grid: &BucketGrid) -> BlockHeight {
+-    let target = grid.boundary_of(window) + 1;
+-    match grid.nu7_activation {
+-        Some(activation) if now_height >= activation && target < activation => activation,
+-        _ => target,
+-    }
++    let target = grid.boundary_of(window) + ONE_BLOCK;
++    BranchId::for_height(&grid.chain, now_height + ONE_BLOCK)
++        .height_bounds(&grid.chain)
++        .map_or(target, |(activation, _)| target.max(activation))
+ }
+ 
+ /// The canonical ZIP 318 expiry for a transfer scheduled to transmit at
+@@ -1403,22 +1400,77 @@ mod tests {
+         }
+ 
+         /// The last bucket below the activation runs past it. A part
+-        /// transmitting there targets the window's boundary while the chain
+-        /// is below the activation, and the activation itself once the chain
+-        /// has crossed it; every other window targets its boundary.
++        /// transmitting there targets the window's boundary while the next
++        /// block is below the activation, and the activation itself from
++        /// then on; a window that opens later targets its own boundary.
+         #[test]
+-        fn a_window_straddling_the_activation_targets_it_once_crossed() {
+-            let grid = BucketGrid::new(144, chain_activating_nu7_at(Some(1_000)));
++        fn a_window_straddling_the_activation_targets_it_once_the_next_block_activates() {
++            const BUCKET_MODULUS: u32 = 144;
++            const ACTIVATION: u32 = 1_000;
++            const LAST_BLOCK_BELOW: u32 = ACTIVATION - ONE_BLOCK;
+             // Bucket 6 opens at 864 and closes at 1_296, across the activation.
++            const STRADDLING: u64 = 6;
++            const OPENS: u32 = 864;
++            const CLOSES: u32 = 1_296;
++            const ONE_WINDOW: u64 = 1;
++            const LATER_TIP: u32 = 2_000;
++            const UNIFORM_TIP: u32 = 5_000;
++            let grid = BucketGrid::new(BUCKET_MODULUS, chain_activating_nu7_at(Some(ACTIVATION)));
+             let h = BlockHeight::from_u32;
+-            assert_eq!(transmission_target(6, h(999), &grid), h(865));
+-            assert_eq!(transmission_target(6, h(1_000), &grid), h(1_000));
+-            assert_eq!(transmission_target(6, h(1_295), &grid), h(1_000));
+-            assert_eq!(transmission_target(5, h(1_000), &grid), h(1_000));
+-            assert_eq!(transmission_target(7, h(1_000), &grid), h(1_297));
+-            assert_eq!(transmission_target(7, h(2_000), &grid), h(1_297));
+-            let uniform = BucketGrid::new(144, chain_activating_nu7_at(None));
+-            assert_eq!(transmission_target(6, h(5_000), &uniform), h(865));
++            assert_eq!(
++                transmission_target(STRADDLING, h(LAST_BLOCK_BELOW - ONE_BLOCK), &grid),
++                h(OPENS + ONE_BLOCK)
++            );
++            assert_eq!(
++                transmission_target(STRADDLING, h(LAST_BLOCK_BELOW), &grid),
++                h(ACTIVATION)
++            );
++            assert_eq!(
++                transmission_target(STRADDLING, h(CLOSES - ONE_BLOCK), &grid),
++                h(ACTIVATION)
++            );
++            assert_eq!(
++                transmission_target(STRADDLING - ONE_WINDOW, h(ACTIVATION), &grid),
++                h(ACTIVATION)
++            );
++            assert_eq!(
++                transmission_target(STRADDLING + ONE_WINDOW, h(ACTIVATION), &grid),
++                h(CLOSES + ONE_BLOCK)
++            );
++            assert_eq!(
++                transmission_target(STRADDLING + ONE_WINDOW, h(LATER_TIP), &grid),
++                h(CLOSES + ONE_BLOCK)
++            );
++            let uniform = BucketGrid::new(BUCKET_MODULUS, chain_activating_nu7_at(None));
++            assert_eq!(
++                transmission_target(STRADDLING, h(UNIFORM_TIP), &uniform),
++                h(OPENS + ONE_BLOCK)
++            );
++        }
++
++        // The mainnet window that NU8 activates in.
++        #[test]
++        fn a_window_straddling_nu8_targets_it_once_the_next_block_activates() {
++            use zcash_protocol::consensus::Parameters as _;
++            const WINDOW_BOUNDARY: u32 = 3_684_960;
++            let nu8_activation = ChainType::Mainnet
++                .activation_height(NetworkUpgrade::Nu8)
++                .expect("the mainnet parameters schedule NU8");
++            let last_nu7_block = nu8_activation - ONE_BLOCK;
++            let grid = MigrationParams::provisional(ChainType::Mainnet).grid(ChainType::Mainnet);
++            let window = grid.index_of(nu8_activation);
++            assert_eq!(
++                grid.boundary_of(window),
++                BlockHeight::from_u32(WINDOW_BOUNDARY)
++            );
++            assert_eq!(
++                transmission_target(window, last_nu7_block - ONE_BLOCK, &grid),
++                BlockHeight::from_u32(WINDOW_BOUNDARY + ONE_BLOCK)
++            );
++            assert_eq!(
++                transmission_target(window, last_nu7_block, &grid),
++                nu8_activation
++            );
+         }
+ 
+         /// A uniform index between the activation and the first scaled

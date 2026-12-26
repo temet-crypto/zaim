@@ -1,3 +1,23 @@
+diff --git a/bin/cli/CHANGELOG.md b/bin/cli/CHANGELOG.md
+index f005338..60ec8a2 100644
+--- a/bin/cli/CHANGELOG.md
++++ b/bin/cli/CHANGELOG.md
+@@ -8,8 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ## [Unreleased]
+ 
+ ### Added
++- ZAIM patch: with `ZINGO_FRAMED` set to `1`, the interactive prompt frames
++  its replies for a program that drives it over pipes. Each line read ends in
++  one frame line on stdout, U+001E then `ZINGO-END ok` or `ZINGO-END err`,
++  and errors print to stdout ahead of it. A reply's text shows U+001E as
++  U+241E, so the frame line is the one line that starts with U+001E.
+ 
+ ### Changed
++- **Breaking.** ZAIM patch: `balance` and `value_transfers` print JSON, in the
++  shape `messages` prints. They printed a form for people to read.
+ 
+ ### Deprecated
+ 
 diff --git a/bin/cli/src/commands.rs b/bin/cli/src/commands.rs
 index e4ed484..9f3b07d 100644
 --- a/bin/cli/src/commands.rs
@@ -24,46 +44,70 @@ index e4ed484..9f3b07d 100644
      }
  }
 diff --git a/bin/cli/src/lib.rs b/bin/cli/src/lib.rs
-index 1cf5536..f8109ea 100644
+index 1cf5536..e65f89e 100644
 --- a/bin/cli/src/lib.rs
 +++ b/bin/cli/src/lib.rs
-@@ -544,6 +544,25 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+@@ -496,6 +496,16 @@ fn start_noninteractive(command: &commands::CliCommand, ch: CommandChannel) -> E
+         ExitCode::FAILURE
+     }
+ }
++// ZAIM patch: framed replies, see `start_interactive`.
++const FRAMED_ENV: &str = "ZINGO_FRAMED";
++const FRAME_MARK: char = '\u{1e}';
++// U+241E SYMBOL FOR RECORD SEPARATOR, which a reply's text shows in place of FRAME_MARK.
++const FRAME_MARK_SHOWN: &str = "\u{241e}";
++const FRAME_END: &str = "ZINGO-END";
++const FRAME_OK: &str = "ok";
++const FRAME_ERR: &str = "err";
++const MISMATCHED_QUOTES: &str = "Mismatched Quotes";
++
+ /// Runs the interactive prompt until it closes, returning the exit code the
+ /// session earned: success when the user ended it, failure when the terminal
+ /// did (ADR 0031).
+@@ -544,6 +554,32 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
          ChainType::Regtest(_) => "regtest",
      };
  
-+    // ZAIM patch: ZINGO_FRAMED=1 is for a program driving this prompt over
-+    // pipes. Each line read ends in exactly one frame line on stdout, `ok` or
-+    // `err`, and errors move to stdout ahead of it, so a caller can read one
-+    // complete reply per command instead of guessing when output has stopped.
-+    let framed = std::env::var("ZINGO_FRAMED").is_ok_and(|v| v == "1");
-+    let end = |ok: bool| {
++    // ZAIM patch: FRAMED_ENV turned on is for a program driving this prompt
++    // over pipes. Each line read ends in exactly one frame line on stdout,
++    // FRAME_OK or FRAME_ERR, and errors move to stdout ahead of it, so a caller
++    // reads one complete reply per command. Every reply prints through
++    // `reply`, whose text shows FRAME_MARK as FRAME_MARK_SHOWN, so the frame
++    // line is the one line that starts with FRAME_MARK.
++    let framed = zingolib::utils::env_flag_on(FRAMED_ENV);
++    let frame = |ok: bool| {
 +        if framed {
-+            println!("\u{1e}ZINGO-END {}", if ok { "ok" } else { "err" });
++            println!(
++                "{FRAME_MARK}{FRAME_END} {}",
++                if ok { FRAME_OK } else { FRAME_ERR }
++            );
 +        }
 +    };
-+    let fail = |rendered: &str| {
++    let reply = |ok: bool, text: &str| {
 +        if framed {
-+            println!("{rendered}");
++            println!("{}", text.replace(FRAME_MARK, FRAME_MARK_SHOWN));
++        } else if ok {
++            println!("{text}");
 +        } else {
-+            eprintln!("{rendered}");
++            eprintln!("{text}");
 +        }
-+        end(false);
++        frame(ok);
 +    };
 +
      loop {
          let prompt_status = send_request(Request::PromptIndicator).unwrap_or_default();
  
-@@ -557,18 +576,19 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+@@ -557,25 +593,26 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
                  }
                  // Parse command line arguments
                  let Ok(tokens) = shellwords::split(&line) else {
 -                    println!("Mismatched Quotes");
-+                    fail("Mismatched Quotes");
++                    reply(false, MISMATCHED_QUOTES);
                      continue;
                  };
  
                  if tokens.is_empty() {
-+                    end(true);
++                    frame(true);
                      continue;
                  }
  
@@ -71,57 +115,112 @@ index 1cf5536..f8109ea 100644
                      Ok(command) => command,
                      Err(rendered) => {
 -                        eprintln!("{rendered}");
-+                        fail(&rendered.to_string());
++                        reply(false, &rendered);
                          continue;
                      }
                  };
-@@ -576,6 +596,7 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+ 
                  // CLI-only commands that don't need the LightClient.
                  if matches!(command, commands::CliCommand::Servers) {
-                     println!("{}", format_session_indexer(cli_config));
-+                    end(true);
+-                    println!("{}", format_session_indexer(cli_config));
++                    reply(true, &format_session_indexer(cli_config));
                      continue;
                  }
  
-@@ -583,8 +604,11 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+@@ -583,8 +620,8 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
                  let is_quit = matches!(command, commands::CliCommand::Quit);
  
                  match send_request(Request::Command(command)) {
 -                    Ok(output) => println!("{output}"),
 -                    Err(rendered) => eprintln!("{rendered}"),
-+                    Ok(output) => {
-+                        println!("{output}");
-+                        end(true);
-+                    }
-+                    Err(rendered) => fail(&rendered.to_string()),
++                    Ok(output) => reply(true, &output),
++                    Err(rendered) => reply(false, &rendered),
                  }
  
                  if is_quit {
+diff --git a/crates/zingolib/CHANGELOG.md b/crates/zingolib/CHANGELOG.md
+index 2e2087d..572e1ce 100644
+--- a/crates/zingolib/CHANGELOG.md
++++ b/crates/zingolib/CHANGELOG.md
+@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ## [Unreleased]
+ 
+ ### Added
++- ZAIM patch: `utils::env_flag_on` tells whether an environment variable
++  holds `utils::ENV_FLAG_ON`.
++- ZAIM patch: a send made with `ZINGO_OVK_DISCARD` set to `1` uses
++  `OvkPolicy::Discard`, so only their recipients can read the notes it
++  sends. Every other send keeps `OvkPolicy::Sender`.
+ 
+ ### Changed
+ 
+diff --git a/crates/zingolib/src/utils.rs b/crates/zingolib/src/utils.rs
+index cc88495..a966001 100644
+--- a/crates/zingolib/src/utils.rs
++++ b/crates/zingolib/src/utils.rs
+@@ -12,6 +12,15 @@ pub fn system_rng() -> rand::rand_core::UnwrapErr<rand::rngs::SysRng> {
+     rand::rand_core::UnwrapErr(rand::rngs::SysRng)
+ }
+ 
++// ZAIM patch: the value that turns an environment flag on.
++pub const ENV_FLAG_ON: &str = "1";
++
++// ZAIM patch: whether the environment variable `name` holds ENV_FLAG_ON.
++#[must_use]
++pub fn env_flag_on(name: &str) -> bool {
++    std::env::var(name).is_ok_and(|value| value == ENV_FLAG_ON)
++}
++
+ /// Returns number of seconds since unix epoch.
+ pub(crate) fn now() -> u32 {
+     SystemTime::now()
 diff --git a/crates/zingolib/src/wallet/send.rs b/crates/zingolib/src/wallet/send.rs
-index 07c9757..98bffe7 100644
+index 07c9757..4018cc4 100644
 --- a/crates/zingolib/src/wallet/send.rs
 +++ b/crates/zingolib/src/wallet/send.rs
-@@ -77,6 +77,19 @@ impl LightWallet {
+@@ -8,6 +8,7 @@ use zcash_client_backend::data_api::WalletRead as _;
+ use zcash_client_backend::data_api::wallet::SpendingKeys;
+ use zcash_client_backend::proposal::Proposal;
+ use zcash_client_backend::util::SystemClock;
++use zcash_client_backend::wallet::OvkPolicy;
+ 
+ use pepper_sync::sync::{ScanPriority, ScanRange};
+ use pepper_sync::wallet::NoteInterface;
+@@ -19,6 +20,9 @@ use super::LightWallet;
+ use super::error::{CalculateTransactionError, KeyError};
+ use crate::wallet::{sapling_params, utils};
+ 
++// ZAIM patch: turned on, a send discards the outgoing viewing key (see `ovk_policy`).
++const OVK_DISCARD_ENV: &str = "ZINGO_OVK_DISCARD";
++
+ impl LightWallet {
+     /// Creates and stores transaction from the given `proposal`, returning the txids for each calculated transaction.
+     pub(crate) async fn calculate_transactions<NoteRef>(
+@@ -77,6 +81,23 @@ impl LightWallet {
  
          let expiry_height = self.proposal_expiry_height(&proposal);
  
 +        // ZAIM patch: OVK policy. `Sender` attaches an outgoing viewing key so
 +        // this wallet can later decrypt its own outgoing notes, which is what
 +        // shows a user their sent history, so it stays the default. A service
-+        // that answers other people does not want it: anyone who ever obtains
-+        // that wallet's viewing key could read every memo it sent. Opt in to
-+        // `Discard` with ZINGO_OVK_DISCARD=1; that wallet permanently loses the
-+        // ability to read its own send history.
-+        let ovk_policy = if std::env::var("ZINGO_OVK_DISCARD").is_ok_and(|v| v == "1") {
-+            zcash_client_backend::wallet::OvkPolicy::Discard
++        // that answers other people keeps its memos for their recipients
++        // alone: with the key attached, anyone who ever obtains that wallet's
++        // viewing key could read every memo it sent. `Discard` is the opt in,
++        // with OVK_DISCARD_ENV turned on: the outgoing notes of such a send
++        // are readable by their recipients alone. The wallet keeps its own
++        // record of the send; after a rescan or a restore from the seed it
++        // shows what the send spent, and the recipient and memo stay with the
++        // recipient.
++        let ovk_policy = if crate::utils::env_flag_on(OVK_DISCARD_ENV) {
++            OvkPolicy::Discard
 +        } else {
-+            zcash_client_backend::wallet::OvkPolicy::Sender
++            OvkPolicy::Sender
 +        };
 +
          zcash_client_backend::data_api::wallet::create_proposed_transactions(
              self,
              &chain_type,
-@@ -85,7 +98,7 @@ impl LightWallet {
+@@ -85,7 +106,7 @@ impl LightWallet {
              &sapling_prover,
              &sapling_prover,
              &SpendingKeys::new(usk),
