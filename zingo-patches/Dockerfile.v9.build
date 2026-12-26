@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# Builds a patched zingo-cli + nym-proxy for linux/amd64 (production's architecture).
+FROM rust:1.99.0-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev protobuf-compiler git ca-certificates build-essential \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --bin zingolib-cli && mkdir -p /out && cp target/release/zingolib-cli /out/zingo-cli
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release -p zl-netutils --features nym --bin nym-proxy \
+    && cp target/release/nym-proxy /out/

@@ -32,3 +32,28 @@ Build (linux/amd64, what production runs):
 Dockerfile.build builds both zingo-cli and nym-proxy (v8 keeps them in one
 workspace). It uses BuildKit cache mounts, so a rebuild after a patch change
 takes minutes, not a full compile.
+
+## v9 (built and tested, not in production yet)
+
+NU8 went live on mainnet on 2026-12-17 at block 3,685,000 (branch id
+`0x42E13092`). v8 stops at the first NU8 block ("invalid consensus branch id
+0x42e13092"), so neither the wallet nor the AI relay can sync or send on v8.
+`zingolib_v9.0.0-rc.0.patch` carries the same three changes to the v9 layout
+(`bin/cli` and `crates/zingolib`). Tested: the same JSON shapes as v8 (plus an
+additive `op_return_data`), a fresh mainnet scan past block 3,685,000, and a
+testnet send.
+
+Since NU8 the Sapling pool takes no new money: a `zs1` address can be paid only
+from Sapling funds. The API now hands out Orchard addresses and says so plainly
+when someone tries to pay a `zs1` one.
+
+Known gap in the release candidate: zingolib PR #3383 (rebuild migration parts
+for the branch in force) is still open, so Ironwood migration parts signed
+before NU8 can be refused.
+
+Build:
+
+    git clone --branch zingolib_v9.0.0-rc.0 https://github.com/zingolabs/zingolib.git
+    cd zingolib && git apply ../zingo-patches/zingolib_v9.0.0-rc.0.patch && cp ../zingo-patches/Dockerfile.v9.build .
+    docker build --platform linux/amd64 -f Dockerfile.v9.build -t zingo-v9-build .
+    id=$(docker create zingo-v9-build) && docker cp $id:/out/zingo-cli . && docker cp $id:/out/nym-proxy . && docker rm $id

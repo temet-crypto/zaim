@@ -1,0 +1,132 @@
+diff --git a/bin/cli/src/commands.rs b/bin/cli/src/commands.rs
+index e4ed484..9f3b07d 100644
+--- a/bin/cli/src/commands.rs
++++ b/bin/cli/src/commands.rs
+@@ -200,7 +200,9 @@ async fn addresses(lightclient: &mut LightClient) -> Result<String, CommandError
+ 
+ async fn balance(lightclient: &mut LightClient) -> Result<String, CommandError> {
+     match lightclient.account_balance(zip32::AccountId::ZERO).await {
+-        Ok(bal) => Ok(bal.to_string()),
++        // ZAIM patch: JSON, as `messages` already prints. The Display form is
++        // for people; a caller that parses output needs a stable shape.
++        Ok(bal) => Ok(json::JsonValue::from(bal).pretty(JSON_INDENT)),
+         Err(e) => Err(not_yet_typed(e)),
+     }
+ }
+@@ -935,7 +937,8 @@ async fn value_to_address(lightclient: &mut LightClient) -> Result<String, Comma
+ 
+ async fn value_transfers(lightclient: &mut LightClient) -> Result<String, CommandError> {
+     match lightclient.value_transfers(false).await {
+-        Ok(value_transfers) => Ok(value_transfers.to_string()),
++        // ZAIM patch: JSON, the same shape `messages` prints.
++        Ok(value_transfers) => Ok(json::JsonValue::from(value_transfers).pretty(JSON_INDENT)),
+         Err(e) => Err(not_yet_typed(e)),
+     }
+ }
+diff --git a/bin/cli/src/lib.rs b/bin/cli/src/lib.rs
+index 1cf5536..f8109ea 100644
+--- a/bin/cli/src/lib.rs
++++ b/bin/cli/src/lib.rs
+@@ -544,6 +544,25 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+         ChainType::Regtest(_) => "regtest",
+     };
+ 
++    // ZAIM patch: ZINGO_FRAMED=1 is for a program driving this prompt over
++    // pipes. Each line read ends in exactly one frame line on stdout, `ok` or
++    // `err`, and errors move to stdout ahead of it, so a caller can read one
++    // complete reply per command instead of guessing when output has stopped.
++    let framed = std::env::var("ZINGO_FRAMED").is_ok_and(|v| v == "1");
++    let end = |ok: bool| {
++        if framed {
++            println!("\u{1e}ZINGO-END {}", if ok { "ok" } else { "err" });
++        }
++    };
++    let fail = |rendered: &str| {
++        if framed {
++            println!("{rendered}");
++        } else {
++            eprintln!("{rendered}");
++        }
++        end(false);
++    };
++
+     loop {
+         let prompt_status = send_request(Request::PromptIndicator).unwrap_or_default();
+ 
+@@ -557,18 +576,19 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+                 }
+                 // Parse command line arguments
+                 let Ok(tokens) = shellwords::split(&line) else {
+-                    println!("Mismatched Quotes");
++                    fail("Mismatched Quotes");
+                     continue;
+                 };
+ 
+                 if tokens.is_empty() {
++                    end(true);
+                     continue;
+                 }
+ 
+                 let command = match commands::parse_command_tokens(&tokens) {
+                     Ok(command) => command,
+                     Err(rendered) => {
+-                        eprintln!("{rendered}");
++                        fail(&rendered.to_string());
+                         continue;
+                     }
+                 };
+@@ -576,6 +596,7 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+                 // CLI-only commands that don't need the LightClient.
+                 if matches!(command, commands::CliCommand::Servers) {
+                     println!("{}", format_session_indexer(cli_config));
++                    end(true);
+                     continue;
+                 }
+ 
+@@ -583,8 +604,11 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
+                 let is_quit = matches!(command, commands::CliCommand::Quit);
+ 
+                 match send_request(Request::Command(command)) {
+-                    Ok(output) => println!("{output}"),
+-                    Err(rendered) => eprintln!("{rendered}"),
++                    Ok(output) => {
++                        println!("{output}");
++                        end(true);
++                    }
++                    Err(rendered) => fail(&rendered.to_string()),
+                 }
+ 
+                 if is_quit {
+diff --git a/crates/zingolib/src/wallet/send.rs b/crates/zingolib/src/wallet/send.rs
+index 07c9757..98bffe7 100644
+--- a/crates/zingolib/src/wallet/send.rs
++++ b/crates/zingolib/src/wallet/send.rs
+@@ -77,6 +77,19 @@ impl LightWallet {
+ 
+         let expiry_height = self.proposal_expiry_height(&proposal);
+ 
++        // ZAIM patch: OVK policy. `Sender` attaches an outgoing viewing key so
++        // this wallet can later decrypt its own outgoing notes, which is what
++        // shows a user their sent history, so it stays the default. A service
++        // that answers other people does not want it: anyone who ever obtains
++        // that wallet's viewing key could read every memo it sent. Opt in to
++        // `Discard` with ZINGO_OVK_DISCARD=1; that wallet permanently loses the
++        // ability to read its own send history.
++        let ovk_policy = if std::env::var("ZINGO_OVK_DISCARD").is_ok_and(|v| v == "1") {
++            zcash_client_backend::wallet::OvkPolicy::Discard
++        } else {
++            zcash_client_backend::wallet::OvkPolicy::Sender
++        };
++
+         zcash_client_backend::data_api::wallet::create_proposed_transactions(
+             self,
+             &chain_type,
+@@ -85,7 +98,7 @@ impl LightWallet {
+             &sapling_prover,
+             &sapling_prover,
+             &SpendingKeys::new(usk),
+-            zcash_client_backend::wallet::OvkPolicy::Sender,
++            ovk_policy,
+             &proposal,
+             expiry_height,
+         )
