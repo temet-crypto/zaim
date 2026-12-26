@@ -45,6 +45,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from http.client import HTTPException
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = "zaim-watch/1"
@@ -83,6 +84,7 @@ WEEKLY_DAY, WEEKLY_HOUR = 6, 16     # Sunday, 16:00 UTC
 NOTICE_KEEP = 400 * DAY
 OUTBOX_KEEP, OUTBOX_MAX = DAY, 30   # alerts ntfy did not take wait here for the next pass
 LATE_NOTE = 10 * MINUTE
+MESSAGE_REFUSED = (400, 413, 422)   # ntfy refused this message itself: sending it again cannot work
 HEX64 = re.compile(r"[0-9a-f]{64}")
 LOG_MAX = 1_000_000
 CLOSED_PORTS = (8000, 9050, 9051, 2375, 2376, 5432, 6379, 3000, 8080)
@@ -161,7 +163,8 @@ def http(url: str, method: str = "GET", data: bytes | None = None,
     except urllib.error.HTTPError as e:
         body = e.read(MAX_BODY) if e.fp else b""
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, HTTPException) as e:
+        # HTTPException: a broken answer (bad status line, cut off body) is no answer.
         return 0, {}, str(e).encode()[:300]
 
 
@@ -746,7 +749,10 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
     for label, url, parse in (("zebra", ZEBRA_CONSTANTS, parse_zebra), ("librustzcash", LRZ_CONSENSUS, parse_lrz)):
         status, _, body = http(url)
         nets = parse(body.decode("utf-8", "replace")) if status == 200 else {}
-        (sources if table_sound(nets, engine) else unread).append(nets if table_sound(nets, engine) else label)
+        if table_sound(nets, engine):
+            sources.append(nets)
+        else:
+            unread.append(label)
     src_fixed = "The watch reads both network upgrade tables again."
     source = (Result("upgrade.source", "warn", f"The watch cannot read the network upgrade table in "
                      f"{' or '.join(unread)}. It may have moved. Until this is fixed, an upgrade could come "
@@ -786,15 +792,14 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
                                      f"mainnet block {height:,}. The wallet engine must ship before then or "
                                      "wallets stop syncing.", now)
                     continue
-                if days is not None and (soonest is None or days < soonest[1]):
+                if soonest is None or days < soonest[1]:
                     soonest = (shown, days, height)
-                if days is not None:
-                    bucket = next((d for d in UPGRADE_REMIND_DAYS[::-1] if days <= d), None)
-                    if bucket is not None or not state.get("notices", {}).get(f"upgrade.main.{name}.{height}"):
-                        key = f"upgrade.main.{name}.{height}" + (f".{bucket}" if bucket else "")
-                        alerts += notice(state, key, f"Network upgrade {shown} is set for mainnet block {height:,}, "
-                                         f"about {max(days, 0):.0f} days away. The wallet engine must ship "
-                                         "before then or wallets stop syncing.", now)
+                bucket = next((d for d in UPGRADE_REMIND_DAYS[::-1] if days <= d), None)
+                if bucket is not None or not state.get("notices", {}).get(f"upgrade.main.{name}.{height}"):
+                    key = f"upgrade.main.{name}.{height}" + (f".{bucket}" if bucket else "")
+                    alerts += notice(state, key, f"Network upgrade {shown} is set for mainnet block {height:,}, "
+                                     f"about {max(days, 0):.0f} days away. The wallet engine must ship "
+                                     "before then or wallets stop syncing.", now)
     fixed = "The engine knows every scheduled network upgrade."
     if soonest and soonest[1] < UPGRADE_FAIL_DAYS:
         name, days, height = soonest
@@ -811,7 +816,7 @@ def table_sound(nets: dict, engine: dict) -> bool:
     """A table counts only while it still lists the newest upgrade the engine
     knows, at the same height. A file that moved or changed shape reads as
     empty, and empty must never pass for all clear."""
-    known = engine["upgrades"].get("mainnet", {})
+    known = {k: v for k, v in engine["upgrades"].get("mainnet", {}).items() if isinstance(v, int)}
     newest = max(known, key=known.get) if known else None
     return bool(newest) and nets.get("mainnet", {}).get(newest) == known[newest]
 
@@ -952,8 +957,12 @@ def send_beat(cfg: dict, state: dict, role: str, healthy: bool, now: float) -> N
 
 # ---------------------------------------------------------------- passes
 
-def site_pass(cfg: dict, engine: dict, state: dict, now: float) -> tuple[list, list]:
-    results, alerts = containers(SITE_CONTAINERS, state, now)
+def site_pass(cfg: dict, engine: dict, state: dict, now: float, alerts: list) -> list:
+    """Adds its alerts to the caller's list as they are made: a notice is
+    marked as said when it is made, so it must reach deliver() even if a
+    later check in the pass crashes."""
+    results, found = containers(SITE_CONTAINERS, state, now)
+    alerts += found
     results += box_health("site")
     health = api_health(cfg)
     tip, block_secs = chain_tip(state, now)
@@ -997,7 +1006,7 @@ def site_pass(cfg: dict, engine: dict, state: dict, now: float) -> tuple[list, l
             results.append(ssh)
     if due(state, "relay_ports", HOURLY, now):
         results.append(exposure(cfg["WATCH_RELAY_IP"], "relay"))
-    return results, alerts
+    return results
 
 
 def api_health(cfg: dict) -> dict:
@@ -1011,8 +1020,9 @@ def api_health(cfg: dict) -> dict:
     return health if isinstance(health, dict) else {}
 
 
-def relay_pass(cfg: dict, engine: dict, state: dict, now: float) -> tuple[list, list]:
-    results, alerts = containers((RELAY_CONTAINER,), state, now)
+def relay_pass(cfg: dict, engine: dict, state: dict, now: float, alerts: list) -> list:
+    results, found = containers((RELAY_CONTAINER,), state, now)
+    alerts += found
     results += box_health("relay")
     tip, _ = chain_tip(state, now)
     results += relay_results(cfg, tip, now)
@@ -1029,7 +1039,7 @@ def relay_pass(cfg: dict, engine: dict, state: dict, now: float) -> tuple[list, 
         for extra in (domain_expiry(cfg["WATCH_DOMAIN"]), ssh_signin(cfg["WATCH_SITE_IP"], "site")):
             if extra:
                 results.append(extra)
-    return results, alerts
+    return results
 
 
 def outside_pass(cfg: dict) -> int:
@@ -1085,13 +1095,14 @@ def run_pass(cfg: dict, role: str) -> int:
     engine = load_engine()
     passes = {"site": site_pass, "relay": relay_pass}
     crash_fixed = f"The watch on the {role} server runs all its checks again."
+    alerts: list = []
     try:
-        results, alerts = passes[role](cfg, engine, state, now)
+        results = passes[role](cfg, engine, state, now, alerts)
         results.append(ok(f"watch.{role}", crash_fixed))
     except Exception as e:  # noqa: BLE001 - one bad check or file must not stop the alerts, state and beat
         log(f"the {role} pass crashed: {type(e).__name__}: {str(e)[:200]}")
-        results, alerts = [Result(f"watch.{role}", "fail", f"The watch on the {role} server hit an error "
-                                  f"({type(e).__name__}). Its other checks did not run.", crash_fixed)], []
+        results = [Result(f"watch.{role}", "fail", f"The watch on the {role} server hit an error "
+                          f"({type(e).__name__}). Its other checks did not run.", crash_fixed)]
     alerts = judge(results, state, now) + alerts
     alerts += weekly(state, role, results, now)
     state["outbox"] = deliver(cfg, state.get("outbox", []) + [[*a, now] for a in alerts], now)
@@ -1126,12 +1137,12 @@ def deliver(cfg: dict, outbox: list, now: float) -> list:
         status = post(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags)
         if status == 200:
             log(f"alert sent [{priority}] {text}")
-        elif status == 0 or status == 429 or status >= 500:
-            # ntfy is down or busy: one wait per pass, not one per alert, and the order holds.
+        elif status in MESSAGE_REFUSED:
+            log(f"alert refused by ntfy ({status}), dropped: {text}")
+        else:
+            # ntfy is down, busy or set up wrong: one wait per pass, not one per alert, and the order holds.
             log(f"alert NOT SENT ({status}), kept for the next pass with {len(outbox) - i - 1} more: {text}")
             return outbox[i:][-OUTBOX_MAX:]
-        else:
-            log(f"alert refused by ntfy ({status}), dropped: {text}")
     return []
 
 

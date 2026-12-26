@@ -377,6 +377,8 @@ def test_an_alert_ntfy_did_not_take_goes_out_on_the_next_pass(monkeypatch):
     assert watch.deliver(cfg, queue, NOW) == queue and len(tries) == 1
     monkeypatch.setattr(watch, "post", lambda cfg, topic, message, *a, **k: 400 if "0" in message else 200)
     assert watch.deliver(cfg, queue, NOW) == []
+    monkeypatch.setattr(watch, "post", lambda *a, **k: 401)
+    assert watch.deliver(cfg, queue, NOW) == queue
 
 
 def test_no_explorer_height_means_no_all_clear(monkeypatch):
@@ -433,3 +435,22 @@ def test_an_upgrade_table_that_cannot_be_read_never_passes_for_all_clear(monkeyp
     monkeypatch.setattr(watch, "http", fake_http({}))
     results, alerts = watch.upgrades(ENGINE, TIP, BLOCK_SECS, {}, NOW)
     assert levels(results) == {"upgrade.source": "warn"} and alerts == []
+
+
+def test_a_broken_http_answer_is_no_answer(monkeypatch):
+    def broken(*args, **kwargs):
+        raise watch.HTTPException("bad status line")
+    monkeypatch.setattr(watch.urllib.request, "urlopen", broken)
+    assert watch.http("https://example.com")[0] == 0
+
+
+def test_a_notice_made_before_a_crash_still_goes_out(tmp_path, monkeypatch):
+    sent = []
+    def half(cfg, engine, state, now, alerts):
+        alerts += watch.notice(state, "engine.release.v9.1", "A new engine is out.", now)
+        raise ValueError("a later check broke")
+    monkeypatch.setattr(watch, "site_pass", half)
+    monkeypatch.setattr(watch, "post", lambda cfg, topic, message, title="", *a, **k: sent.append(message) or 200)
+    monkeypatch.setattr(watch, "send_beat", lambda *a: None)
+    watch.run_pass({"WATCH_STATE": str(tmp_path / "state.json"), "WATCH_ALERT_TOPIC": "t"}, "site")
+    assert "A new engine is out." in sent

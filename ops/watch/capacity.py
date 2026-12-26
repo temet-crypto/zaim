@@ -100,6 +100,9 @@ def measure(count: int, image: str, server: str, tip: int, site: str) -> dict:
         threading.Thread(target=follow, args=(name, proc), daemon=True).start()
     started = time.time()
     while len(scanned) < count and time.time() - started < SCAN_LIMIT:
+        if live_sessions(site) != 0 or mem_available_mb() < MEM_FLOOR_MB:
+            stop_all(names)
+            return {"count": count, "error": "someone opened a wallet or memory ran low while scanning; stopped"}
         time.sleep(2)
     if len(scanned) < count:
         stop_all(names)
