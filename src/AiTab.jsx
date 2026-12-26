@@ -301,7 +301,11 @@ export default function AiTab({ aiReady, storeKey }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
         <div>
           <div className="mp-lbl-sm" style={{ color: low ? T.red : T.black }}>{low ? "AI balance, too low" : "AI balance"}</div>
-          <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, marginTop: 2, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
+          {balance != null
+            ? <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, marginTop: 2, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
+            // Not read yet, or the read failed: no number, never a zero.
+            : closed ? <div className="mp-lbl-sm" style={{ marginTop: 8 }}>Not read</div>
+              : <div style={{ height: 20, width: 96, background: T.faint, marginTop: 4 }} aria-busy="true" aria-label="Loading your AI balance" />}
         </div>
         {usdEach && (
           <div style={{ textAlign: "right" }}>

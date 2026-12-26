@@ -278,7 +278,7 @@ function CreateVault({ onBack, onCreate }) {
           )}
         </>}
         {step === 2 && <>
-          <label><Lbl>ZEC inside</Lbl><input className="mp-input" inputMode="decimal" placeholder="0.0000" value={form.zec} onChange={e => up("zec", e.target.value)} style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26 }} /></label>
+          <label><Lbl>ZEC inside</Lbl><input className="mp-input" inputMode="decimal" placeholder="0.0000" value={form.zec} onChange={e => up("zec", e.target.value)} /></label>
           <label>
             <div style={{ display: "flex", justifyContent: "space-between" }}><Lbl>Note for the finder, optional</Lbl><span className="mp-lbl-sm" style={{ color: form.message.length > 380 ? T.red : T.black }}>{400 - form.message.length} left</span></div>
             <textarea className="mp-input" style={{ resize: "none", height: 88, lineHeight: 1.5 }} placeholder="They read it when they open the vault" value={form.message} onChange={e => up("message", e.target.value)} />

@@ -445,12 +445,14 @@ function HomeScreen({ onNav }) {
   }, []);
   // The number already on screen stays there while a refresh runs. Only the
   // very first load has nothing to show.
-  const asked = useRef(0);
+  // One read at a time: a slow one is never raced, or thrown away, by the next.
+  const flying = useRef(false);
   const refresh = useCallback(async () => {
-    const mine = ++asked.current;
+    if (flying.current) return;
+    flying.current = true;
     setBusy(true);
     const [b, t] = await Promise.allSettled([API.getBalance(), API.getTransactions()]);
-    if (mine !== asked.current) return;   // a newer refresh is on its way
+    flying.current = false;
     if (b.status === "fulfilled") { setBalance(b.value); setBalDown(false); } else setBalDown(true);
     if (t.status === "fulfilled") {
       const l = t.value.transactions;
@@ -575,7 +577,7 @@ function HomeScreen({ onNav }) {
           </div>
         ))
       ) : txs.length === 0 ? (
-        <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">Nothing yet. Tap Receive to get your first ZEC.</span></div>
+        <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">Tap Receive to get your first ZEC.</span></div>
       ) : shown.map((tx, i) => {
         const x = readTx(tx);
         // One transaction can pay several people, so the txid alone is not a row.
@@ -590,7 +592,7 @@ function HomeScreen({ onNav }) {
                 {(x.memo || x.address) && !open && <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.4, marginTop: 3, overflowWrap: "anywhere" }}>{x.memo ? preview(x.memo, 22) : short(x.address, 8, 5)}</div>}
               </div>
               <div style={{ textAlign: "right", flexShrink: 0 }}>
-                <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: x.failed || x.self ? T.black : x.isIn ? T.teal : T.red, textDecoration: x.failed ? "line-through" : "none", whiteSpace: "nowrap" }}>{fmtZec(x.zec)}</div>
+                <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: x.failed || x.self ? T.black : x.isIn ? T.teal : T.red, whiteSpace: "nowrap" }}>{fmtZec(x.zec)}</div>
                 {x.when && <div className="mp-lbl-sm" style={{ marginTop: 3, letterSpacing: .5 }}>{dayLabel(x.when)}</div>}
               </div>
               <Chevron down={open} />
@@ -724,7 +726,7 @@ function SendScreen({ onBack }) {
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>To</div>
           <input className="mp-input" value={to} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => {
             const uri = parseZcashUri(e.target.value.trim());
-            if (uri) { setTo(uri.to); if (uri.amount) setAmount(uri.amount); if (uri.memo) setMemo(uri.memo); }
+            if (uri) { setTo(uri.to); setAmount(uri.amount || ""); setMemo(uri.memo || ""); }
             else setTo(e.target.value);
             setError("");
           }} placeholder="Address or zcash: link" />
@@ -732,9 +734,10 @@ function SendScreen({ onBack }) {
         <label>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
             <span className="mp-lbl-sm">Amount, ZEC</span>
-            {have != null && <span className="mp-lbl-sm" style={{ color: amt > have / 1e8 ? T.red : T.black }}>{fmtZec(have / 1e8)} to spend</span>}
+            {have != null && <span className="mp-lbl-sm">{fmtZec(have / 1e8)} to spend</span>}
           </div>
-          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setError(""); }} placeholder="0.0000" style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26 }} />
+          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setError(""); }} placeholder="0.0000" />
+          {have != null && amt > have / 1e8 && <div style={{ marginTop: 6 }}><Err msg="That is more than you have" /></div>}
           {(amt > 0 && (usd != null || feeBps > 0)) && (
             <div className="mp-note" style={{ marginTop: 6 }}>
               {usd != null && fmtUsd(amt * usd)}{usd != null && feeBps > 0 && ", "}{feeBps > 0 && <span style={{ color: T.blue }}>plus a {(feeBps / 100).toFixed(2)}% app fee on top</span>}
@@ -816,7 +819,7 @@ function RequestScreen({ onBack }) {
       <div className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <label>
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Amount, ZEC</div>
-          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setError(""); }} placeholder="0.0000" style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26 }} />
+          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setError(""); }} placeholder="0.0000" />
         </label>
         <label>
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Note they will see, optional</div>
@@ -943,7 +946,7 @@ function MessengerScreen({ onNav }) {
         </div>
       )}
       {down && <div className="mp-band" style={{ background: T.redTint }}><span className="mp-err">Could not load your messages. Try again in a minute</span></div>}
-      {threads.length === 0 && !showAdd && !down && (
+      {messages !== null && threads.length === 0 && !showAdd && !down && (
         <div className="mp-band" style={{ textAlign: "center", padding: "40px 16px" }}><span className="mp-quip">Tap the plus to add someone.</span></div>
       )}
       {threads.map((t) => {
@@ -1175,7 +1178,7 @@ function SettingsScreen({ onLogout, onAdmin }) {
       {feeOn && (
         <>
           <div className="mp-section">Fees</div>
-          <div className="mp-kv"><span className="mp-kv-key">Each message</span><span className="mp-kv-val mono">{(fees.msg_fee_zats / 1e8).toFixed(5)} ZEC</span></div>
+          <div className="mp-kv"><span className="mp-kv-key">ZAIM fee, each message</span><span className="mp-kv-val mono">{(fees.msg_fee_zats / 1e8).toFixed(5)} ZEC</span></div>
           {fees.lifetime_fees_zats > 0 && <div className="mp-kv"><span className="mp-kv-key">You have paid</span><span className="mp-kv-val mono">{(fees.lifetime_fees_zats / 1e8).toFixed(5)} ZEC</span></div>}
         </>
       )}

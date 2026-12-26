@@ -274,7 +274,7 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
       <div className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <label>
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{mode === "buy" ? `You pay, ${asset}` : "You sell, ZEC"}</div>
-          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); setError(""); }} placeholder="0.00" style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26 }} />
+          <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); setError(""); }} placeholder="0.00" />
         </label>
         {mode === "buy" ? (
           <label>

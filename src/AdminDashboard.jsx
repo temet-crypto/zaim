@@ -19,13 +19,16 @@ export default function AdminDashboard({ onExit }) {
   const [input, setInput] = useState("");
   const [authed, setAuthed] = useState(false);
   const [authError, setAuthError] = useState("");
-  const [tab, setTab] = useState("Stats");
+  // The test copy can open on a named tab, with Seal all already pressed once,
+  // so those states can be drawn. Development only.
+  const walk = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+  const [tab, setTab] = useState(TABS.includes(walk?.get("tab")) ? walk.get("tab") : "Stats");
   const [stats, setStats] = useState(null);
   const [vaults, setVaults] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [escrow, setEscrow] = useState(null);
   const [msg, setMsg] = useState("");
-  const [sure, setSure] = useState(false);   // second press on Seal all
+  const [sure, setSure] = useState(walk?.get("sure") === "1");   // second press on Seal all
 
   const headers = { "X-Admin-Token": token };
   const say = (m) => { setMsg(m); setTimeout(() => setMsg(""), 3000); };
@@ -114,7 +117,7 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Vaults" && (<>
-        <div className="mp-section">{vaults.length} Vaults, All Time</div>
+        {vaults.length > 1 && <div className="mp-band mp-band-w"><span className="mp-note">{vaults.length} vaults in all</span></div>}
         {vaults.length === 0 && <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">No vaults yet.</span></div>}
         {vaults.map(v => (
           <div key={v.id} className="mp-band" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -136,7 +139,7 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Sessions" && (<>
-        <div className="mp-section">{sessions.length} Sessions</div>
+        {sessions.length === 0 && <div className="mp-band" style={{ textAlign: "center" }}><span className="mp-quip">Nobody is signed in.</span></div>}
         {sessions.map((s, i) => (
           <div key={i} className="mp-kv">
             <span className="mp-kv-key" style={{ color: T.blue }}>{s.session_id}</span>
@@ -147,7 +150,6 @@ export default function AdminDashboard({ onExit }) {
       </>)}
 
       {tab === "Escrow" && (<>
-        <div className="mp-section">Vault Escrow</div>
         {!escrow ? <div className="mp-band"><span className="mp-quip">Loading…</span></div> : (<>
           <div className="mp-grid">
             <StatCell label="Owed To Vaults" value={`${escrow.owed_zec} ZEC`} />
@@ -157,7 +159,7 @@ export default function AdminDashboard({ onExit }) {
             <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>ESCROW ADDRESS</div>
             <div className="mp-mono">{escrow.address || "No address yet"}</div>
             <div className="mp-lbl-sm" style={{ margin: "12px 0 6px", color: T.blue }}>VAULTS BY STATUS</div>
-            <div className="mp-mono">{Object.entries(escrow.vaults || {}).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}</div>
+            <div className="mp-mono" style={{ wordBreak: "normal" }}>{Object.entries(escrow.vaults || {}).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}</div>
           </div>
           <div className="mp-band" style={{ background: T.redTint }}>
             <div className="mp-note">The escrow seed is the only way back if this box dies. It is read on the box, never here</div>
