@@ -62,10 +62,10 @@ const WalletVisual = () => (
       </div>
     </div>
     <TabRow tabs={[["Send", T.black, T.white], ["Receive", T.teal, T.black], ["Swap", T.blue, T.white]]} />
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "11px 12px", background: T.white }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "11px 12px", background: T.white }}>
       <Lbl>ZEC price, 2m ago</Lbl>
       <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 13, color: T.teal }}>UP 4.62%</span>
+        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 14 }}>UP 4.62% IN 24H</span>
         <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 17, letterSpacing: -.3 }}>$796.95</span>
       </span>
     </div>
@@ -107,8 +107,8 @@ const SwapVisual = () => (
     <TabRow tabs={[["Buy ZEC", T.teal, T.black], ["Sell ZEC", T.off, T.black]]} />
     <TabRow tabs={["BTC", "ETH", "SOL", "USDC"].map((a) => [a, a === "SOL" ? T.blue : T.off, a === "SOL" ? T.white : T.black])} />
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", borderBottom: `2px solid ${T.black}` }}>
-      <Cell k="You pay" v="4.0000" sub="$238.96" />
-      <Cell k="You get about" v="0.2969" sub="$236.61" color={T.teal} last />
+      <Cell k="You pay" v="4.0000 SOL" sub="$238.96" />
+      <Cell k="You get about" v="0.2969 ZEC" sub="$236.61" color={T.teal} last />
     </div>
     <div style={{ padding: "9px 11px", background: T.white }}><Lbl style={{ textWrap: "pretty" }}>About 46 seconds. The price can move up to 1%</Lbl></div>
   </div>
@@ -126,7 +126,7 @@ const GeoVisual = () => (
     <div style={{ height: 8, border: `2px solid ${T.black}`, background: T.blueTint, overflow: "hidden", marginBottom: 7 }}>
       <div style={{ height: "100%", width: "62%", background: T.teal }} />
     </div>
-    <Lbl>Closes in 2h 14m</Lbl>
+    <Lbl style={{ fontSize: 14, letterSpacing: 1 }}>Closes in 2h 14m</Lbl>
   </div>
 );
 
@@ -212,7 +212,7 @@ const IronwoodVisual = () => (
         <div key={i} style={{ flex: 1, height: 10, background: i < 3 ? T.teal : T.white, borderRight: i < 7 ? `2px solid ${T.black}` : "none" }} />
       ))}
     </div>
-    <Lbl style={{ padding: "8px 12px 11px" }}>0.9269 of 2.4718 ZEC moved</Lbl>
+    <Lbl style={{ padding: "8px 12px 11px", fontSize: 14, letterSpacing: 1 }}>0.9269 of 2.4718 ZEC moved</Lbl>
   </div>
 );
 

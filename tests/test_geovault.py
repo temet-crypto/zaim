@@ -519,3 +519,19 @@ class TestMemoFits:
         claim()
         memo = json.loads(next(c for c in calls if c[1] == "quicksend")[2])[0]["memo"]
         assert memo == "ZAIM vault: " + "L" * 40 + "\n\n" + "m" * 400 + "\n#v1"
+
+    def test_a_memo_of_exactly_512_bytes_goes_out_whole(self, monkeypatch):
+        # 80 bytes of name in 60 letters: 12 + 80 + 2 + 400 + 18 = 512
+        calls = stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        vid = create(label="é" * 20 + "L" * 40, message="m" * 400)["vault"]["id"]
+        m.vaults[vid]["status"] = "armed"
+        run(m.geovault_claim(vid, m.VaultClaimReq(lat=35.0, lng=139.0, accuracy=0),
+                             {"wallet_name": OTHER, "z_address": O1, "ua_address": UA}))
+        memo = json.loads([c for c in calls if c[1] == "quicksend"][-1][2])[0]["memo"]
+        assert len(memo.encode()) == 512 and memo.endswith("m" * 400 + "\n#" + vid)
+
+    def test_one_byte_more_is_refused(self, monkeypatch):
+        stub(monkeypatch, {})
+        with pytest.raises(HTTPException) as e:
+            create(label="é" * 21 + "L" * 39, message="m" * 400)
+        assert e.value.status_code == 400 and "do not fit" in e.value.detail
