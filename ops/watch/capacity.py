@@ -26,10 +26,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import watch  # noqa: E402
 
-HOLD = 240                 # seconds each wallet stays open after its scan
 SAMPLE_EVERY = 10
 SAMPLES = 12
 SCAN_LIMIT = 600
+# Each wallet stays open this long after its own scan: past the slowest
+# scan and the whole sampling window, so none quits while it is measured.
+# Sampling ends with stop_all(), so the run never waits this out.
+HOLD = SCAN_LIMIT + SAMPLES * SAMPLE_EVERY + 300
 HEADROOM = 0.75            # plan for three quarters of the CPUs
 MEM_RESERVE_MB = 600       # left for the API, nginx, Tor and the system
 MEM_FLOOR_MB = 500         # stop early below this
@@ -59,14 +62,19 @@ def api_ms(site: str) -> float:
 
 
 def stats(names: list[str]) -> dict[str, tuple[float, float]]:
+    """CPU percent and MiB per running wallet. One that is quitting answers
+    "--" or "0B": it counts as missing, never as a wallet that costs nothing."""
     rc, out = watch.docker("stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}", *names)
+    scale = {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
     found = {}
     for line in out.splitlines() if rc == 0 else []:
-        name, cpu, mem = line.split("|")
-        used = mem.split("/")[0].strip()
-        scale = {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
-        unit = next((u for u in scale if used.endswith(u)), "MiB")
-        found[name] = (float(cpu.rstrip("%") or 0), float(used[: -len(unit)]) * scale[unit])
+        try:
+            name, cpu, mem = line.split("|")
+            used = mem.split("/")[0].strip()
+            unit = next(u for u in scale if used.endswith(u))
+            found[name] = (float(cpu.strip().rstrip("%")), float(used[: -len(unit)]) * scale[unit])
+        except (ValueError, StopIteration):
+            continue
     return found
 
 
@@ -105,15 +113,18 @@ def measure(count: int, image: str, server: str, tip: int, site: str) -> dict:
             stop_all(names)
             return {"count": count, "error": "memory ran low; stopped"}
         found = stats(names)
-        samples.append({"cpu": sum(c for c, _ in found.values()), "mem": max((m for _, m in found.values()), default=0),
+        if len(found) != count:
+            stop_all(names)
+            return {"count": count, "error": f"{count - len(found)} wallets stopped while being measured"}
+        samples.append({"cpu": sum(c for c, _ in found.values()), "mem": max(m for _, m in found.values()),
                         "load": os.getloadavg()[0], "api_ms": api_ms(site)})
         time.sleep(SAMPLE_EVERY)
+    stop_all(names)
     for proc in procs:
         try:
-            proc.wait(timeout=HOLD + watch.MINUTE)
+            proc.wait(timeout=watch.MINUTE)
         except subprocess.TimeoutExpired:
-            pass
-    stop_all(names)
+            proc.kill()
     mean = lambda key: round(sum(s[key] for s in samples) / len(samples), 1)  # noqa: E731
     return {"count": count, "scan_secs": round(max(scanned.values()) - started),
             "cpu_total_pct": mean("cpu"), "cpu_per_wallet_pct": round(mean("cpu") / count, 1),

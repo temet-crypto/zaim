@@ -231,14 +231,20 @@ def chain_tip(state: dict, now: float) -> tuple[int, float]:
 
 # ---------------------------------------------------------------- ntfy
 
-def publish(cfg: dict, topic: str, message: str, title: str = "",
-            priority: str = "default", tags: str = "") -> bool:
+def post(cfg: dict, topic: str, message: str, title: str = "",
+         priority: str = "default", tags: str = "") -> int:
+    """ntfy's answer: 200 sent, 0 no answer at all."""
     if cfg.get("WATCH_DRY") == "1":
         log(f"DRY [{priority}] {title}: {message} ({tags})")
-        return True
+        return 200
     headers = {k: v for k, v in (("Title", title), ("Priority", priority), ("Tags", tags)) if v}
     status, _, _ = http(f"{cfg['WATCH_NTFY'].rstrip('/')}/{topic}", "POST", message.encode(), headers)
-    return status == 200
+    return status
+
+
+def publish(cfg: dict, topic: str, message: str, title: str = "",
+            priority: str = "default", tags: str = "") -> bool:
+    return post(cfg, topic, message, title, priority, tags) == 200
 
 
 def poll(cfg: dict, topic: str, since: str) -> list[dict] | None:
@@ -736,13 +742,17 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
     """Network upgrades upstream has scheduled that the engine does not know.
     Zebra's table is what the network will do; librustzcash's is what wallet
     libraries can follow. Either one moving first is the signal."""
-    sources = []
-    for url, parse in ((ZEBRA_CONSTANTS, parse_zebra), (LRZ_CONSENSUS, parse_lrz)):
+    sources, unread = [], []
+    for label, url, parse in (("zebra", ZEBRA_CONSTANTS, parse_zebra), ("librustzcash", LRZ_CONSENSUS, parse_lrz)):
         status, _, body = http(url)
-        if status == 200:
-            sources.append(parse(body.decode("utf-8", "replace")))
+        nets = parse(body.decode("utf-8", "replace")) if status == 200 else {}
+        (sources if table_sound(nets, engine) else unread).append(nets if table_sound(nets, engine) else label)
+    src_fixed = "The watch reads both network upgrade tables again."
+    source = (Result("upgrade.source", "warn", f"The watch cannot read the network upgrade table in "
+                     f"{' or '.join(unread)}. It may have moved. Until this is fixed, an upgrade could come "
+                     "without a warning.", src_fixed) if unread else ok("upgrade.source", src_fixed))
     if not sources:
-        return [], []
+        return [source], []
     if not tip:
         # The explorer is down: the last height it gave, moved on by the clock,
         # is close enough to count days. Without any height, no all clear.
@@ -794,7 +804,16 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
         results.append(Result("upgrade.ready", "fail", text, fixed, confirm=1))
     elif tip:
         results.append(ok("upgrade.ready", fixed))
-    return results, alerts
+    return results + [source], alerts
+
+
+def table_sound(nets: dict, engine: dict) -> bool:
+    """A table counts only while it still lists the newest upgrade the engine
+    knows, at the same height. A file that moved or changed shape reads as
+    empty, and empty must never pass for all clear."""
+    known = engine["upgrades"].get("mainnet", {})
+    newest = max(known, key=known.get) if known else None
+    return bool(newest) and nets.get("mainnet", {}).get(newest) == known[newest]
 
 
 DISPLAY: dict[str, str] = {}
@@ -1104,11 +1123,15 @@ def deliver(cfg: dict, outbox: list, now: float) -> list:
             continue
         late = now - at > LATE_NOTE
         text = message + (f" (from {dt.datetime.fromtimestamp(at, dt.timezone.utc):%H:%M} UTC)" if late else "")
-        if not publish(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags):
-            # ntfy is down: one wait per pass, not one per alert, and the order holds.
-            log(f"alert NOT SENT, kept for the next pass with {len(outbox) - i - 1} more: {text}")
+        status = post(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags)
+        if status == 200:
+            log(f"alert sent [{priority}] {text}")
+        elif status == 0 or status == 429 or status >= 500:
+            # ntfy is down or busy: one wait per pass, not one per alert, and the order holds.
+            log(f"alert NOT SENT ({status}), kept for the next pass with {len(outbox) - i - 1} more: {text}")
             return outbox[i:][-OUTBOX_MAX:]
-        log(f"alert sent [{priority}] {text}")
+        else:
+            log(f"alert refused by ntfy ({status}), dropped: {text}")
     return []
 
 

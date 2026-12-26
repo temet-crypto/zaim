@@ -51,6 +51,9 @@ LOW_FUNDS_ZATS = 300_000           # about ten nights of fees
 MINUTE = 60
 START_LIMIT = 2 * MINUTE
 SYNC_LIMIT = 20 * MINUTE
+# The test wallets scan every block since their last run: a day's worth in a
+# minute or two, but weeks of them after a long gap (or on the first run).
+CATCH_UP_LIMIT = 60 * MINUTE
 ARRIVE_LIMIT = 30 * MINUTE
 POLL = 15
 SETTLE = 90                        # an open wallet scans its new blocks within this
@@ -59,6 +62,7 @@ STOP_GRACE = 150
 SUNDAY = 6
 FULL = 100.0
 UID = f"{os.getuid()}:{os.getgid()}"
+clock, pause = time.time, time.sleep     # tests swap these for a fake clock
 # An answer's text goes into flow.json and from there into an alert: never an
 # address, txid or key in it.
 LONG_VALUE = re.compile(r"[A-Za-z0-9]{20,}")
@@ -121,12 +125,12 @@ def start_api() -> None:
                      "-v", f"{WALLETS}:/app/wallets", "-p", f"127.0.0.1:{PORT}:8000", image)
     if rc != 0:
         raise FlowFailed(f"start the test API ({out[-200:]})")
-    deadline = time.time() + START_LIMIT
-    while time.time() < deadline:
+    deadline = clock() + START_LIMIT
+    while clock() < deadline:
         status, health = api("GET", "/api/health", timeout=10)
         if status == 200 and health.get("status") == "ok":
             return
-        time.sleep(3)
+        pause(3)
     raise FlowFailed("start the test API (no health answer)")
 
 
@@ -168,14 +172,14 @@ def confirmed_zats(balance: dict) -> int:
                if k.startswith("confirmed_") and k.endswith("_balance") and isinstance(v, int))
 
 
-def synced(token: str, step: str) -> dict:
+def synced(token: str, step: str, limit: int = SYNC_LIMIT) -> dict:
     """Waits until the wallet has scanned its new blocks, then returns its
     balance. The API shows progress only while a scan runs and nothing once it
     is done, and it answers from a cache it refreshes after 30 seconds. So done
     means: no progress and the same balance for QUIET_READS reads in a row
     (over a minute, so the cache was refreshed in between), at least SETTLE
     seconds after the wallet opened."""
-    opened = time.time()
+    opened = clock()
     quiet, last = 0, None
     while True:
         reply = must(step, *api("GET", "/api/wallet/balance", token))
@@ -183,11 +187,11 @@ def synced(token: str, step: str) -> dict:
         still = (progress is None or float(progress) >= FULL) and balance and balance == last
         quiet = quiet + 1 if still else 0
         last = balance
-        if quiet >= QUIET_READS and time.time() - opened >= SETTLE:
+        if quiet >= QUIET_READS and clock() - opened >= SETTLE:
             return balance
-        if time.time() - opened > SYNC_LIMIT:
-            raise FlowFailed(f"{step} (still scanning after {SYNC_LIMIT // MINUTE} minutes)")
-        time.sleep(POLL)
+        if clock() - opened > limit:
+            raise FlowFailed(f"{step} (still scanning after {limit // MINUTE} minutes)")
+        pause(POLL)
 
 
 def addresses_of(token: str, step: str) -> dict:
@@ -213,30 +217,30 @@ def create_wallet(step: str) -> dict:
 
 
 def arrived(token: str, memo: str, step: str) -> None:
-    deadline = time.time() + ARRIVE_LIMIT
+    deadline = clock() + ARRIVE_LIMIT
     while True:
         txs = must(step, *api("GET", "/api/wallet/transactions", token)).get("transactions", [])
         mined = [t for t in txs if isinstance(t, dict) and memo in json.dumps(t.get("memos") or t.get("memo") or "")
                  and str(t.get("status", "")).lower() in ("confirmed", "mined")]
         if mined:
             return
-        if time.time() > deadline:
+        if clock() > deadline:
             raise FlowFailed(f"{step} (not mined after {ARRIVE_LIMIT // MINUTE} minutes)")
-        time.sleep(POLL)
+        pause(POLL)
 
 
 def in_inbox(token: str, text: str, senders: set[str], step: str) -> None:
     """The text is in the inbox, and when senders are given, it names one of
     the sender's addresses as where to reply."""
-    deadline = time.time() + ARRIVE_LIMIT
+    deadline = clock() + ARRIVE_LIMIT
     while True:
         reply = must(step, *api("GET", "/api/messages", token))
         found = [m for m in reply.get("messages", []) if text in str(m.get("memo", ""))]
         if found and (not senders or any(m.get("from") in senders for m in found)):
             return
-        if time.time() > deadline:
+        if clock() > deadline:
             raise FlowFailed(f"{step} (not in the inbox after {ARRIVE_LIMIT // MINUTE} minutes)")
-        time.sleep(POLL)
+        pause(POLL)
 
 
 def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -> dict:
@@ -247,7 +251,7 @@ def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -
         tokens[name], addresses[name] = open_wallet(seeds[name], step)
     step = "scan the test wallets"
     for name in ("f", "g"):
-        balances[name] = confirmed_zats(synced(tokens[name], step))
+        balances[name] = confirmed_zats(synced(tokens[name], step, CATCH_UP_LIMIT))
     facts["test_coins"] = sum(balances.values())
     facts["low_funds"] = facts["test_coins"] < LOW_FUNDS_ZATS
     facts["fund_address"] = addresses["f"]["ua"]   # where to send more test coins

@@ -327,11 +327,11 @@ def test_the_outside_watcher_is_checked_for_stopping_and_for_failing(monkeypatch
     recent, old = NOW - watch.HOUR, NOW - watch.OUTSIDE_STALE - 1
     cases = [((recent, "completed", "success"),), ((recent, "in_progress", None), (old, "completed", "success")),
              ((old, "completed", "success"),), ((recent, "completed", "failure"),)]
-    levels = []
+    seen = []
     for runs in cases:
         monkeypatch.setattr(watch, "http", fake_http({"actions/workflows": runs_page(*runs)}))
-        levels.append(watch.outside_runs(NOW).level)
-    assert levels == ["ok", "ok", "warn", "warn"]
+        seen.append(watch.outside_runs(NOW).level)
+    assert seen == ["ok", "ok", "warn", "warn"]
 
 
 def test_test_engines_run_locked_down_and_behind_people():
@@ -357,23 +357,26 @@ def test_a_forged_beat_is_dropped_not_a_crash():
 def test_an_alert_ntfy_did_not_take_goes_out_on_the_next_pass(monkeypatch):
     up = {"ok": False}
     sent = []
-    def publish(cfg, topic, message, title="", priority="default", tags=""):
+    def post(cfg, topic, message, title="", priority="default", tags=""):
         if up["ok"]:
             sent.append((title, message))
-        return up["ok"]
-    monkeypatch.setattr(watch, "publish", publish)
+        return 200 if up["ok"] else 0
+    monkeypatch.setattr(watch, "post", post)
     cfg = {"WATCH_ALERT_TOPIC": "t"}
     outbox = watch.deliver(cfg, [["ZAIM Problem", "The page is down.", "high", "", NOW]], NOW)
     assert len(outbox) == 1 and not sent
     up["ok"] = True
     assert watch.deliver(cfg, outbox, NOW + watch.HOUR) == []
-    assert sent[0][0] == "ZAIM Problem" and sent[0][1].startswith("The page is down. (from ")
+    first_due = watch.dt.datetime.fromtimestamp(NOW, watch.dt.timezone.utc)
+    assert sent[0] == ("ZAIM Problem", f"The page is down. (from {first_due:%H:%M} UTC)")
     assert watch.deliver(cfg, [["ZAIM Fixed", "Back.", "default", "", NOW - 2 * watch.DAY]], NOW) == []
     assert len(sent) == 1
-    up["ok"], tries = False, []
-    monkeypatch.setattr(watch, "publish", lambda *a, **k: tries.append(a) and False)
+    tries = []
+    monkeypatch.setattr(watch, "post", lambda *a, **k: tries.append(a) or 503)
     queue = [["ZAIM Problem", f"Down {i}.", "high", "", NOW] for i in range(3)]
     assert watch.deliver(cfg, queue, NOW) == queue and len(tries) == 1
+    monkeypatch.setattr(watch, "post", lambda cfg, topic, message, *a, **k: 400 if "0" in message else 200)
+    assert watch.deliver(cfg, queue, NOW) == []
 
 
 def test_no_explorer_height_means_no_all_clear(monkeypatch):
@@ -411,10 +414,22 @@ def test_a_crashing_check_still_alerts_saves_state_and_beats(tmp_path, monkeypat
     def broken(*args):
         raise ValueError("a bad field")
     monkeypatch.setattr(watch, "site_pass", broken)
-    monkeypatch.setattr(watch, "publish", lambda cfg, topic, message, title="", *a, **k: sent.append(title) or True)
+    monkeypatch.setattr(watch, "post", lambda cfg, topic, message, title="", *a, **k: sent.append(title) or 200)
     monkeypatch.setattr(watch, "send_beat", lambda cfg, state, role, healthy, now: beats.append(healthy))
     cfg = {"WATCH_STATE": str(tmp_path / "state.json"), "WATCH_ALERT_TOPIC": "t"}
     watch.run_pass(cfg, "site")
     watch.run_pass(cfg, "site")
     assert "ZAIM Problem" in sent and len(beats) == 2 and beats[-1] is False
     assert json.loads((tmp_path / "state.json").read_text())["checks"]["watch.site"]["alerted"] == "fail"
+
+
+def test_an_upgrade_table_that_cannot_be_read_never_passes_for_all_clear(monkeypatch):
+    moved = ZEBRA.replace("pub mod mainnet", "pub mod main_network") % 3_800_000
+    monkeypatch.setattr(watch, "http", fake_http({"zebra": moved, "librustzcash": LRZ}))
+    results, _ = watch.upgrades(ENGINE, TIP, BLOCK_SECS, {}, NOW)
+    found = levels(results)
+    assert found["upgrade.source"] == "warn" and found["upgrade.ready"] == "ok"
+    assert "zebra" in next(r.text for r in results if r.key == "upgrade.source")
+    monkeypatch.setattr(watch, "http", fake_http({}))
+    results, alerts = watch.upgrades(ENGINE, TIP, BLOCK_SECS, {}, NOW)
+    assert levels(results) == {"upgrade.source": "warn"} and alerts == []

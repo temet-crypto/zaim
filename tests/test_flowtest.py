@@ -30,8 +30,8 @@ class Clock:
 def fake_balances(monkeypatch, answers):
     """Each read answers the next (syncing, balance); the last one repeats."""
     clock, reads = Clock(), []
-    monkeypatch.setattr(flow.time, "time", clock.time)
-    monkeypatch.setattr(flow.time, "sleep", clock.sleep)
+    monkeypatch.setattr(flow, "clock", clock.time)
+    monkeypatch.setattr(flow, "pause", clock.sleep)
 
     def api(method, path, token="", body=None, timeout=900):
         syncing, balance = answers[min(len(reads), len(answers) - 1)]
