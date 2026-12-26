@@ -1291,7 +1291,7 @@ add("POST", "/api/ai/send", AUTH, ({ s, session, body }) => {
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(c) || c.length % 4) throw E(400, "Memo chunks must be base64");
   }
   aiWallet(session);
-  if (s.name === "down") throw E(502, OUTCOME_UNKNOWN);
+  if (s.name === "down" || sendsUnsure) throw E(502, OUTCOME_UNKNOWN);
   const need = req.amount_zats + DUST * (chunks.length - 1) + 5000 * Math.max(2, chunks.length + 1);
   const got = takeNotes([s.ai.pool], need);
   if (got == null) throw E(400, NOT_ENOUGH);

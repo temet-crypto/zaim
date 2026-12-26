@@ -3003,13 +3003,19 @@ async def swap_execute(req: SwapExecuteReq, session=Depends(get_session)):
         err_text = str(result.get("raw", "") or result.get("error", ""))[:200]
     if not re.fullmatch(r"[0-9a-fA-F]{64}", txid or "x"):
         # zecwallet-cli exits 0 on some failures (e.g. insufficient funds) and
-        # only reports the problem in its output. No txid means NOTHING was
-        # broadcast — refuse loudly and put the swap back to READY_TO_SEND so a
-        # funded retry can still use it. Never record a send that didn't
-        # happen (the MAXPAIN phantom-close lesson).
-        _mark("READY_TO_SEND", False)
-        raise HTTPException(400, detail="Send failed. Nothing was broadcast: "
-                            + (err_text or "wallet returned no txid"))
+        # only reports the problem in its output. When that output names a
+        # failure from before any transaction was built, NOTHING was broadcast:
+        # refuse loudly and put the swap back to READY_TO_SEND so a funded
+        # retry can still use it. Never record a send that didn't happen (the
+        # MAXPAIN phantom-close lesson).
+        if any(k.lower() in err_text.lower() for k in PRE_BUILD_ERRORS + ("Insufficient funds",)):
+            _mark("READY_TO_SEND", False)
+            raise HTTPException(400, detail="Send failed. Nothing was broadcast: " + err_text)
+        # No txid and no reason given proves nothing either way: the answer
+        # may only be in a shape this parser does not know. It stays sent and
+        # unsure, so it cannot be sent again; the status poll settles it.
+        print(f"[swap] send for {rec.get('id')} gave no txid and no known error: {str(result)[:200]}", flush=True)
+        raise HTTPException(502, detail=OUTCOME_UNKNOWN)
     # The broadcast is recorded before anything else is awaited: a save that
     # fails after this point can no longer lose the fact that the ZEC left.
     _mark("DEPOSIT_SENT", False, txid)

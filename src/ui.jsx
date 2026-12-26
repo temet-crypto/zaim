@@ -81,10 +81,10 @@ export function Info({ label, children }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <div className="mp-section" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div className="mp-section" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 0, paddingBottom: 0, minHeight: 46 }}>
         <span>{label}</span>
         <button onClick={() => setOpen(!open)} aria-label={`About ${label.toLowerCase()}`} aria-expanded={open}
-          style={{ width: 44, height: 44, margin: "-14px -12px", background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          style={{ width: 44, height: 44, marginRight: -12, padding: 0, background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
           <span style={{ width: 20, height: 20, border: `2px solid ${T.white}`, color: open ? T.blue : T.white, background: open ? T.white : "transparent", fontFamily: F.mono, fontSize: 12, lineHeight: "16px", textAlign: "center" }}>i</span>
         </button>
       </div>
@@ -97,19 +97,21 @@ export function Info({ label, children }) {
 // the explanation is one tap away and takes no room until asked for.
 export function LabelTip({ label, children, right }) {
   const [open, setOpen] = useState(false);
+  // The row is as tall as the tap box, so the 44px square around the small
+  // mark sits inside the row and never over the field above or below it.
   return (
-    <div style={{ marginBottom: 6 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, minHeight: 44 }}>
+        <span style={{ display: "flex", alignItems: "center" }}>
           <span className="mp-lbl-sm">{label}</span>
           <button type="button" onClick={(e) => { e.preventDefault(); setOpen(!open); }} aria-label={`About ${String(label).toLowerCase()}`} aria-expanded={open}
-            style={{ width: 44, height: 44, margin: "-14px -12px", background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <span style={{ width: 18, height: 18, border: `2px solid ${T.black}`, color: open ? T.white : T.black, background: open ? T.black : "transparent", fontFamily: F.mono, fontSize: 11, lineHeight: "14px", textAlign: "center" }}>i</span>
+            style={{ width: 44, height: 44, background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <span style={{ width: 20, height: 20, border: `2px solid ${T.black}`, color: open ? T.white : T.black, background: open ? T.black : "transparent", fontFamily: F.mono, fontSize: 12, lineHeight: "16px", textAlign: "center" }}>i</span>
           </button>
         </span>
         {right}
       </div>
-      {open && <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.45, marginTop: 8 }}>{children}</div>}
+      {open && <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.45, margin: "0 0 10px" }}>{children}</div>}
     </div>
   );
 }

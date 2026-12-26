@@ -183,6 +183,7 @@ export default function AiTab({ aiReady, storeKey }) {
     setMsgsIn(chatId, (m) => [...m, mine, reply]);
     const set = (patch) => setMsgsIn(chatId, (m) => m.map((x) => (x === reply ? Object.assign(reply, patch) && reply : x)).slice());
 
+    let sentReqId = "";   // set once the question's key is saved, just before it is sent
     try {
       if (mock) {
         // Preview mode: full client pipeline runs (derive address, build and
@@ -206,18 +207,32 @@ export default function AiTab({ aiReady, storeKey }) {
         // can ever open the answer — a refresh here would strand it forever.
         const reqIdHex = hex(reqId);
         if (storeKey) await savePending(reqIdHex, ephSk, { question: q, addr }, storeKey);
+        sentReqId = reqIdHex;
         const r = await apiPost("/ai/send", { amount_zats: totalZats, memo_chunks_b64: memos.map(b64) });
         mine.status = "confirmed";
         set({ status: "thinking", reqId: reqIdHex });
         refresh();
       }
     } catch (e) {
-      mine.status = "failed";
-      // Only words written for people reach the bubble: what this screen or
-      // the fetch layer said. Anything else (a sealing or packing error) is
-      // ours to log, not theirs to read.
-      const ours = /balance too low|catching up|not answering|took too long|could not reach|try again|sealed/i.test(e.message || "");
-      set({ status: "failed", text: ours ? e.message : "That did not send. Try again in a minute" });
+      const said = e.message || "";
+      // Once the question's key is saved the send has been tried. From there,
+      // an answer of "maybe", a timeout, or no answer at all (the request can
+      // have reached the server anyway) all mean the same thing: it may have
+      // been sent and paid for. Calling that a failure invites a second,
+      // paid, ask. It is shown as unsure and keeps its request id, so if the
+      // question did go out, its answer still lands in this bubble.
+      const tried = !!sentReqId;
+      if (tried && /may still go through|took too long|could not reach|not answering/i.test(said)) {
+        mine.status = "confirmed";
+        set({ status: "unsure", reqId: sentReqId, text: "This may have sent. If it did, the answer shows up here. Wait before asking it again." });
+      } else {
+        mine.status = "failed";
+        // Only words written for people reach the bubble: what this screen or
+        // the fetch layer said. Anything else (a sealing or packing error) is
+        // ours to log, not theirs to read.
+        const ours = /balance too low|catching up|not answering|took too long|could not reach|try again|sealed/i.test(said);
+        set({ status: "failed", text: ours ? said : "That did not send. Nothing was charged" });
+      }
     }
     setBusy(false);
   }
@@ -256,7 +271,7 @@ export default function AiTab({ aiReady, storeKey }) {
 
   // A word under a bubble only while something is in flight or went wrong.
   // "Confirmed" and "Answered" are the normal case and the bubble says them.
-  const STATE = { sending: ["Sending", T.blue], thinking: ["Waiting for the answer", T.blue], failed: ["Did not go through", T.signout] };
+  const STATE = { sending: ["Sending", T.blue], thinking: ["Waiting for the answer", T.blue], unsure: ["Not sure it sent", T.blue], failed: ["Did not go through", T.signout] };
   const usdEach = quote?.total_usd != null ? `$${(Number(quote.total_usd) || 0).toFixed(2)}` : "";
 
   return (
@@ -334,7 +349,7 @@ export default function AiTab({ aiReady, storeKey }) {
               <div style={{ border: `2px solid ${T.black}`, background: m.role === "user" ? T.blue : T.white, color: m.role === "user" ? T.white : T.black, padding: "10px 12px", fontFamily: F.body, fontSize: 15, lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                 {m.text || (m.status === "thinking" || m.status === "sending" ? "…" : "")}
               </div>
-              {state && !(m.status === "failed" && m.role === "ai") && <div className="mp-lbl-sm" style={{ marginTop: 4, color: state[1], textAlign: m.role === "user" ? "right" : "left" }}>{state[0]}</div>}
+              {state && !(m.role === "ai" && (m.status === "failed" || m.status === "unsure")) && <div className="mp-lbl-sm" style={{ marginTop: 4, color: state[1], textAlign: m.role === "user" ? "right" : "left" }}>{state[0]}</div>}
             </div>
           );
         })}

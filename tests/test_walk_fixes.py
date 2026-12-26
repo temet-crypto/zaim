@@ -218,3 +218,15 @@ class TestRequestTwoInOneTransaction:
             {"kind": "received", "value": 5_000_000, "txid": "7" * 64, "datetime": now, "recipient_address": "zs1second"}]})
         got = {r["id"]: r["paid"] for r in run(m.request_list(session()))["requests"]}
         assert got == {"a": True, "b": True}
+
+
+class TestSellSwapNoTxid:
+    def test_no_txid_and_no_known_reason_stays_sent_and_unsure(self, monkeypatch):
+        monkeypatch.setattr(m, "save_swaps", lambda: None)
+        m.swaps["s3"] = {"id": "s3", "user_id": WN, "direction": "sell", "status": "READY_TO_SEND",
+                         "amount_units": "10000000", "deposit_address": "t1deposit", "quote": {}}
+        stub(monkeypatch, {"quicksend": {"raw": "ok"}})   # success shaped, but no txid in it
+        with pytest.raises(HTTPException) as e:
+            run(m.swap_execute(m.SwapExecuteReq(swap_id="s3"), session()))
+        assert e.value.status_code == 502
+        assert m.swaps["s3"]["status"] == "DEPOSIT_SENT" and m.swaps["s3"]["unsure"] is True
