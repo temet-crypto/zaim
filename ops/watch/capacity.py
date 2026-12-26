@@ -93,41 +93,38 @@ def measure(count: int, image: str, server: str, tip: int, site: str) -> dict:
             if '"scanned": true' in line:
                 scanned[name] = time.time()
 
-    for name in names:
-        proc = subprocess.Popen(watch.canary_command(name, image, server, tip - watch.CANARY_LOOKBACK, HOLD),
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        procs.append(proc)
-        threading.Thread(target=follow, args=(name, proc), daemon=True).start()
-    started = time.time()
-    while len(scanned) < count and time.time() - started < SCAN_LIMIT:
-        if live_sessions(site) != 0 or mem_available_mb() < MEM_FLOOR_MB:
-            stop_all(names)
-            return {"count": count, "error": "someone opened a wallet or memory ran low while scanning; stopped"}
-        time.sleep(2)
-    if len(scanned) < count:
+    try:     # whatever happens, no test wallet is left running on the live server
+        for name in names:
+            proc = subprocess.Popen(watch.canary_command(name, image, server, tip - watch.CANARY_LOOKBACK, HOLD),
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            procs.append(proc)
+            threading.Thread(target=follow, args=(name, proc), daemon=True).start()
+        started = time.time()
+        while len(scanned) < count and time.time() - started < SCAN_LIMIT:
+            if live_sessions(site) != 0 or mem_available_mb() < MEM_FLOOR_MB:
+                return {"count": count, "error": "someone opened a wallet or memory ran low while scanning; stopped"}
+            time.sleep(2)
+        if len(scanned) < count:
+            return {"count": count, "error": f"{count - len(scanned)} wallets did not finish scanning"}
+        samples = []
+        for _ in range(SAMPLES):
+            if live_sessions(site) != 0:
+                return {"count": count, "error": "someone opened a wallet; stopped"}
+            if mem_available_mb() < MEM_FLOOR_MB:
+                return {"count": count, "error": "memory ran low; stopped"}
+            found = stats(names)
+            if len(found) != count:
+                return {"count": count, "error": f"{count - len(found)} wallets stopped while being measured"}
+            samples.append({"cpu": sum(c for c, _ in found.values()), "mem": max(m for _, m in found.values()),
+                            "load": os.getloadavg()[0], "api_ms": api_ms(site)})
+            time.sleep(SAMPLE_EVERY)
+    finally:
         stop_all(names)
-        return {"count": count, "error": f"{count - len(scanned)} wallets did not finish scanning"}
-    samples = []
-    for _ in range(SAMPLES):
-        if live_sessions(site) != 0:
-            stop_all(names)
-            return {"count": count, "error": "someone opened a wallet; stopped"}
-        if mem_available_mb() < MEM_FLOOR_MB:
-            stop_all(names)
-            return {"count": count, "error": "memory ran low; stopped"}
-        found = stats(names)
-        if len(found) != count:
-            stop_all(names)
-            return {"count": count, "error": f"{count - len(found)} wallets stopped while being measured"}
-        samples.append({"cpu": sum(c for c, _ in found.values()), "mem": max(m for _, m in found.values()),
-                        "load": os.getloadavg()[0], "api_ms": api_ms(site)})
-        time.sleep(SAMPLE_EVERY)
-    stop_all(names)
-    for proc in procs:
-        try:
-            proc.wait(timeout=watch.MINUTE)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        for proc in procs:
+            try:
+                proc.wait(timeout=watch.MINUTE)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     mean = lambda key: round(sum(s[key] for s in samples) / len(samples), 1)  # noqa: E731
     return {"count": count, "scan_secs": round(max(scanned.values()) - started),
             "cpu_total_pct": mean("cpu"), "cpu_per_wallet_pct": round(mean("cpu") / count, 1),

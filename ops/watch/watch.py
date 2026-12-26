@@ -958,9 +958,6 @@ def send_beat(cfg: dict, state: dict, role: str, healthy: bool, now: float) -> N
 # ---------------------------------------------------------------- passes
 
 def site_pass(cfg: dict, engine: dict, state: dict, now: float, alerts: list) -> list:
-    """Adds its alerts to the caller's list as they are made: a notice is
-    marked as said when it is made, so it must reach deliver() even if a
-    later check in the pass crashes."""
     results, found = containers(SITE_CONTAINERS, state, now)
     alerts += found
     results += box_health("site")
@@ -1095,6 +1092,9 @@ def run_pass(cfg: dict, role: str) -> int:
     engine = load_engine()
     passes = {"site": site_pass, "relay": relay_pass}
     crash_fixed = f"The watch on the {role} server runs all its checks again."
+    # Each pass adds its alerts to this list as it makes them: a notice is
+    # marked as said when it is made, so it must reach deliver() even if a
+    # later check in the same pass crashes.
     alerts: list = []
     try:
         results = passes[role](cfg, engine, state, now, alerts)

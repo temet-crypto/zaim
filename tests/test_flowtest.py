@@ -97,3 +97,11 @@ def test_the_folder_name_matches_the_apis():
     seed = "  Alpha " * 24
     norm = " ".join(seed.strip().lower().split())
     assert flow.wallet_prefix(seed) == "zw_" + flow.hashlib.sha256(("zaim-fp-v1:" + norm).encode()).hexdigest()[:16]
+
+
+def test_a_sign_out_that_leaves_the_wallet_unsealed_fails(monkeypatch):
+    monkeypatch.setattr(flow, "api", lambda *a, **k: (200, {"ok": True, "sealed": False}))
+    with pytest.raises(flow.FlowFailed, match="stayed unsealed"):
+        flow.sign_out("t", "sign out")
+    monkeypatch.setattr(flow, "api", lambda *a, **k: (200, {"ok": True, "sealed": True}))
+    flow.sign_out("t", "sign out")

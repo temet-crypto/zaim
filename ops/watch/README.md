@@ -48,9 +48,10 @@ twice.
 **Flow test** starts a private copy of the live API image on testnet (its own
 wallets folder, port 18080 on localhost only), opens two test wallets that
 hold testnet coins, creates a wallet, signs out, restores it from its seed,
-sends a payment with a memo from one test wallet to the other, waits for it to be mined
-and to show in the other's history and inbox, and on Sundays sends a message
-and checks who it says it is from. The canary waits while it runs. Testnet
+sends a payment with a memo from one test wallet to the other, waits for it
+to be mined and to show in the other's history and inbox, and on Sundays
+sends a message and checks who it says it is from. Every sign out must come
+back sealed: a wallet's keys never stay on disk in the clear. The canary waits while it runs. Testnet
 upgrades come before mainnet ones, so this is where an upgrade shows first.
 
 ## Alerts

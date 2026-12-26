@@ -194,6 +194,12 @@ def synced(token: str, step: str, limit: int = SYNC_LIMIT) -> dict:
         pause(POLL)
 
 
+def sign_out(token: str, step: str) -> None:
+    """Signing out must seal the wallet: its keys never stay on disk in the clear."""
+    if not must(step, *api("POST", "/api/wallet/logout", token)).get("sealed"):
+        raise FlowFailed(f"{step} (the wallet stayed unsealed after sign out)")
+
+
 def addresses_of(token: str, step: str) -> dict:
     reply = must(step, *api("GET", "/api/wallet/address", token))
     if not str(reply.get("ua_address", "")).startswith("utest1"):
@@ -262,7 +268,7 @@ def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -
     fresh = create_wallet(step)
     made.append(wallet_prefix(fresh["seed"]))
     step = "sign out of the new wallet"
-    must(step, *api("POST", "/api/wallet/logout", fresh["token"]))
+    sign_out(fresh["token"], step)
     remove_entries(throwaway_entries(before, made, seeds))   # so the open restores it from the chain
     step = "restore the new wallet from its seed"
     reply = must(step, *api("POST", "/api/wallet/open",
@@ -270,7 +276,7 @@ def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -
     if addresses_of(reply["token"], step)["ua"] != fresh["address"]:
         raise FlowFailed(f"{step} (a different address came back)")
     synced(reply["token"], step)
-    must(step, *api("POST", "/api/wallet/logout", reply["token"]))
+    sign_out(reply["token"], step)
     del fresh
 
     sender = max(balances, key=balances.get)
@@ -295,7 +301,7 @@ def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -
         facts["message"] = True
     step = "sign out of the test wallets"
     for name in ("f", "g"):
-        must(step, *api("POST", "/api/wallet/logout", tokens[name]))
+        sign_out(tokens[name], step)
     return facts
 
 
@@ -337,6 +343,10 @@ def main() -> int:
     with open(RUNNING, "w") as f:
         f.write(str(int(started)))
     before, made = wallet_entries(), []
+    # Start with nobody signed in: sign ins a crashed run left behind would
+    # count as live, and sign out then leaves the wallet unsealed.
+    if os.path.exists(os.path.join(WALLETS, "_sessions.json")):
+        os.remove(os.path.join(WALLETS, "_sessions.json"))
     try:
         start_api()
         result.update(run_flow(seeds, now, before, made))
