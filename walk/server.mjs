@@ -1638,11 +1638,14 @@ add("POST", "/api/__walk/scenario", OPEN, ({ body }) => {
 //   POST /api/__walk/soon {"in": 10}                  opens in 10 s
 //   POST /api/__walk/soon {"in": -60, "closes_in": 8} open now, closes in 8 s
 add("POST", "/api/__walk/soon", OPEN, ({ s, body }) => {
-  const b = body || {}, t = now(), id = R.hex(16), at = offset(Number(b.north ?? 15), Number(b.east ?? 10));
+  const b = body || {}, t = now(), id = R.hex(16);
+  const num = (x, d) => { const n = Number(x ?? d); if (!Number.isFinite(n)) throw E(400, "Numbers only"); return n; };
+  const at = offset(num(b.north, 15), num(b.east, 10)), opens = t + num(b.in, 10), closes = t + num(b.closes_in, 2 * DAY);
+  if (closes <= opens) throw E(400, "The window has to close after it opens");
   s.vaults.set(id, {
     id, creator_wn: OTHER.a, creator_address: OTHER.az, label: String(b.label || "Soon Drop").slice(0, 60),
     lat: at.lat, lng: at.lng, radius: 80, zats: 1000000, funded_zats: 1000000 + PAYOUT_RESERVE, message_enc: "", message: "",
-    target_address: "", opens_at: t + Number(b.in ?? 10), closes_at: t + Number(b.closes_in ?? 2 * DAY), status: "armed",
+    target_address: "", opens_at: opens, closes_at: closes, status: "armed",
     fund_txid: R.txid(), created: t - 60, claimed_wn: "", claimed_address: "", claim_txid: "", claimed_at: 0, attempts: [],
   });
   return { id };

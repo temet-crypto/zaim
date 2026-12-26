@@ -5,12 +5,10 @@ before NU8 is swapped out the first time the engine is up."""
 import asyncio
 import json
 import os
-import tempfile
 
 import pytest
 
-# Never a WALLET_DIR from the shell: these tests write and delete wallet files.
-os.environ["WALLET_DIR"] = os.environ.setdefault("ZAIM_TEST_WDIR", tempfile.mkdtemp(prefix="zaim-test-"))
+# conftest.py points WALLET_DIR at a fresh folder before this import.
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
@@ -19,6 +17,7 @@ import api.main as m  # noqa: E402
 @pytest.fixture(autouse=True)
 def own_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "WDIR", str(tmp_path))
+    monkeypatch.setattr(m, "addr_locks", {})
 
 WN = "zw_0123456789abcdef"
 ZS = "zs1" + "q" * 75
@@ -117,6 +116,48 @@ class TestReadAddresses:
         assert run(m._read_addresses(WN))[0] == UA
         with open(m._meta_path(WN)) as f:
             assert json.load(f)["z_address"] == ZS   # nothing half written
+
+
+class TestOneDerivationAtATime:
+    def test_two_requests_at_once_hand_out_one_address(self, monkeypatch):
+        wallet({"z_address": ZS, "t_address": "t1x", "ua_address": UA})
+        fresh, calls = [O1, O2], []
+
+        async def slow(wn, cmd, args=None):
+            calls.append((cmd,) + tuple(args or []))
+            await asyncio.sleep(0.01)   # the engine takes a moment, so the two overlap
+            return [{"encoded_address": fresh.pop(0)}]
+        monkeypatch.setattr(m, "azec", slow)
+
+        async def both():
+            return await asyncio.gather(m._read_addresses(WN), m._read_addresses(WN))
+        a, b = run(both())
+        assert a[0] == b[0] == O1 and calls.count(("new_address", "o")) == 1
+        with open(m._meta_path(WN)) as f:
+            assert json.load(f)["z_address"] == O1
+
+    def test_a_new_address_that_cannot_be_saved_is_not_handed_out(self, monkeypatch):
+        wallet({"z_address": ZS, "t_address": "t1x", "ua_address": UA})
+        stub(monkeypatch)
+
+        def full(*a):
+            raise OSError("disk full")
+        monkeypatch.setattr(m, "_atomic_write_json", full)
+        assert run(m._read_addresses(WN))[0] == UA
+
+    def test_without_deriving_nothing_cached_starts_nothing(self, monkeypatch):
+        wallet()
+        calls = stub(monkeypatch)
+        assert run(m._read_addresses(WN, derive=False)) == ("", "", "")
+        assert calls == []
+
+    def test_escrow_with_nothing_cached_goes_on_to_derive(self, monkeypatch):
+        os.makedirs(os.path.join(m.WDIR, m.ESCROW_WN), exist_ok=True)
+        monkeypatch.setattr(m, "ZINGO_SESSIONS", True)
+        monkeypatch.setattr(m, "escrow_addr", {})
+        calls = stub(monkeypatch)
+        assert run(m.ensure_escrow())
+        assert ("new_address", "o") in calls and m.escrow_addr["z"] == O1
 
 
 class TestWhereMoneyIsSent:

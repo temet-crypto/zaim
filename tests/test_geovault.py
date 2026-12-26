@@ -7,15 +7,13 @@ vault gated to an address its owner had before NU8 that would never open."""
 import asyncio
 import json
 import os
-import tempfile
 import time
 
 import pytest
 from fastapi import HTTPException
 
-# Never a WALLET_DIR from the shell: these tests write the vault ledger and
-# wallet files, and the fixture below moves each test into its own folder.
-os.environ["WALLET_DIR"] = os.environ.setdefault("ZAIM_TEST_WDIR", tempfile.mkdtemp(prefix="zaim-test-"))
+# conftest.py points WALLET_DIR at a fresh folder before this import, and the
+# fixture below moves each test into its own.
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
@@ -42,6 +40,7 @@ def fresh(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "VAULT_KEY_FILE", str(tmp_path / "_vault_key"))
     monkeypatch.setattr(m, "vaults", {})
     monkeypatch.setattr(m, "geo_hits", {})
+    monkeypatch.setattr(m, "addr_locks", {})
     monkeypatch.setattr(m, "geo_lock", asyncio.Lock())
     monkeypatch.setattr(m, "reconcile_lock", asyncio.Lock())
     monkeypatch.setitem(m.escrow_addr, "ua", ESC)
@@ -263,7 +262,7 @@ class TestReview:
 
     def test_a_person_can_settle_it_either_way(self, monkeypatch):
         vault("p", status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
-        vault("n", status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
+        vault("n", status="review", review_of="claim", claimed_wn=ME, claimed_address=UA, marked=True)
         stub(monkeypatch, {"value_transfers": []})
         run(m.admin_resolve_vault("p", m.VaultResolveReq(paid=True, txid=TX), True))
         run(m.admin_resolve_vault("n", m.VaultResolveReq(paid=False), True))
@@ -406,10 +405,11 @@ class TestRefundsThatCannotLoop:
         assert claim()["txid"] == TX
         assert m.vaults["v1"]["status"] == "claimed"
 
-    def test_a_review_row_from_before_review_of_settles_by_what_it_was(self):
-        v = vault(status="review", claimed_wn="")
+    @pytest.mark.parametrize("closes_in,final", [(3600, "cancelled"), (-60, "expired")])
+    def test_a_review_row_from_before_review_of_settles_by_what_it_was(self, closes_in, final):
+        v = vault(status="review", claimed_wn="", closes_at=time.time() + closes_in)
         m._settle_review(v, TX)
-        assert v["status"] in ("cancelled", "expired") and v["refund_txid"] == TX
+        assert (v["status"], v["refund_txid"]) == (final, TX)
 
 
 class TestWaitWords:
@@ -427,7 +427,7 @@ class TestWaitWords:
 class TestNotPaidChecksFirst:
     @pytest.mark.parametrize("status", ["mempool", "transmitted", "confirmed"])
     def test_a_send_the_escrow_still_shows_keeps_it_from_going_back_on_the_shelf(self, monkeypatch, status):
-        vault(status="review", review_of="claim", claimed_wn=ME)
+        vault(status="review", review_of="claim", claimed_wn=ME, marked=True)
         stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status=status, value=50_000_000,
                                                    memo="ZAIM vault: Tokyo Drop\n#v1")]})
         with pytest.raises(HTTPException) as e:
@@ -435,15 +435,87 @@ class TestNotPaidChecksFirst:
         assert e.value.status_code == 409 and m.vaults["v1"]["status"] == "review"
 
     def test_a_send_that_failed_does_not(self, monkeypatch):
-        vault(status="review", review_of="claim", claimed_wn=ME)
+        vault(status="review", review_of="claim", claimed_wn=ME, marked=True)
         stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status="failed", value=50_000_000,
                                                    memo="ZAIM vault: Tokyo Drop\n#v1")]})
         run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
         assert m.vaults["v1"]["status"] == "armed"
 
     def test_an_escrow_it_cannot_read_changes_nothing(self, monkeypatch):
-        vault(status="review", review_of="claim", claimed_wn=ME)
+        vault(status="review", review_of="claim", claimed_wn=ME, marked=True)
         stub(monkeypatch, {"value_transfers": RuntimeError("engine down")})
         with pytest.raises(HTTPException) as e:
             run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
         assert e.value.status_code == 503 and m.vaults["v1"]["status"] == "review"
+
+
+class TestResolveSafety:
+    def test_a_vault_whose_send_came_before_the_marker_needs_force(self, monkeypatch):
+        vault(status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
+        calls = stub(monkeypatch, {"value_transfers": []})
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert e.value.status_code == 409 and "force" in e.value.detail
+        assert calls == [] and m.vaults["v1"]["status"] == "review"
+
+    def test_force_still_finds_an_old_send_by_its_address_and_amount(self, monkeypatch):
+        vault(status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
+        old = dict(got(txid=TX2, kind="sent", status="transmitted", value=50_000_000, memo="ZAIM vault: Tokyo Drop"),
+                   recipient_address=UA)
+        stub(monkeypatch, {"value_transfers": [old]})
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False, force=True), True))
+        assert e.value.status_code == 409 and m.vaults["v1"]["status"] == "review"
+
+    def test_force_with_no_such_send_puts_it_back(self, monkeypatch):
+        vault(status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
+        other = dict(got(txid=TX2, kind="sent", value=12_345, memo="hi"), recipient_address=UA)
+        stub(monkeypatch, {"value_transfers": [other]})
+        run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False, force=True), True))
+        assert (m.vaults["v1"]["status"], m.vaults["v1"]["claimed_wn"]) == ("armed", "")
+
+    def test_a_vault_that_changed_while_the_escrow_was_read_is_left_alone(self, monkeypatch):
+        v = vault(status="review", review_of="claim", claimed_wn=ME, marked=True, send_no=1)
+
+        async def fake(wn, cmd, args=None):
+            if cmd == "value_transfers":
+                v["send_no"] = 2   # meanwhile: put back, opened again, in review again
+                return []
+            return {"raw": "ok"}
+        monkeypatch.setattr(m, "azec", fake)
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert e.value.status_code == 409 and "changed" in e.value.detail
+        assert (v["status"], v["send_no"]) == ("review", 2)
+
+    def test_a_vault_not_in_review_is_refused_before_any_scan(self, monkeypatch):
+        vault(status="claiming", marked=True)
+        calls = stub(monkeypatch, {"value_transfers": []})
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert e.value.status_code == 409 and calls == []
+
+    def test_every_payout_and_refund_gets_the_next_number_and_the_mark(self, monkeypatch):
+        vault()
+        stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        claim()
+        assert (m.vaults["v1"]["send_no"], m.vaults["v1"]["marked"]) == (1, True)
+        vault("v2", creator_wn=ME, send_no=4)
+        run(m.geovault_cancel("v2", me()))
+        assert (m.vaults["v2"]["send_no"], m.vaults["v2"]["marked"]) == (5, True)
+
+
+class TestMemoFits:
+    def test_a_name_and_message_the_payout_memo_would_cut_are_refused(self, monkeypatch):
+        calls = stub(monkeypatch, {})
+        with pytest.raises(HTTPException) as e:
+            create(label="\U0001F642" * 40, message="m" * 400)
+        assert e.value.status_code == 400 and "do not fit" in e.value.detail
+        assert not m.vaults and not any(c[1] == "quicksend" for c in calls)
+
+    def test_the_longest_that_fits_is_paid_out_whole(self, monkeypatch):
+        vault(label="L" * 40, message_enc=m.enc_msg("m" * 400))
+        calls = stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        claim()
+        memo = json.loads(next(c for c in calls if c[1] == "quicksend")[2])[0]["memo"]
+        assert memo == "ZAIM vault: " + "L" * 40 + "\n\n" + "m" * 400 + "\n#v1"

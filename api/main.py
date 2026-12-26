@@ -583,6 +583,15 @@ def _wlock(wn):
         wallet_locks[wn] = asyncio.Lock()
     return wallet_locks[wn]
 
+addr_locks = {}
+
+def _alock(wn):
+    """One address derivation per wallet at a time. Not the wallet lock: azec
+    takes that for every command, and an asyncio lock cannot be taken twice."""
+    if wn not in addr_locks:
+        addr_locks[wn] = asyncio.Lock()
+    return addr_locks[wn]
+
 async def azec(wn, cmd, args=None):
     """All CLI work runs under a per-wallet lock, and a sealed zw_ wallet is
     never touched: without this, an in-flight background task could recreate
@@ -1097,38 +1106,64 @@ def _payable(z, ua):
     return ua if _is_sapling(z) and ua else z
 
 
+def _cached_addresses(wn):
+    """zaim-meta.json, or None while it holds no address."""
+    try:
+        with open(_meta_path(wn)) as f:
+            m = json.load(f)
+    except Exception:
+        return None
+    return m if isinstance(m, dict) and (m.get("z_address") or m.get("t_address")) else None
+
+def _write_meta(wn, m):
+    """True once the addresses are safely on disk."""
+    try:
+        _atomic_write_json(_meta_path(wn), m)
+        return True
+    except Exception as e:
+        print(f"[addresses] {wn} could not save: {e!r}"[:300], flush=True)
+        return False
+
 async def _read_addresses(wn, derive=True):
     """Addresses are derived once and cached in zaim-meta.json INSIDE the
     wallet dir, so they seal and unseal with the wallet. Derivation order is
     fixed (o then oz), so a fresh restore of the same seed reproduces the
     same addresses. A Sapling z_address cached before NU8 is replaced by a
     new Orchard one the first time the engine is up (derive=True); until
-    then the unified address, which has an Orchard receiver, stands in."""
-    try:
-        with open(_meta_path(wn)) as f:
-            m = json.load(f)
-        if m.get("z_address") or m.get("t_address"):
+    then the unified address, which has an Orchard receiver, stands in.
+    derive=False never starts the engine: with nothing cached it returns
+    empty addresses."""
+    m = _cached_addresses(wn)
+    if m and not _is_sapling(m.get("z_address")):
+        return m.get("z_address", ""), m.get("t_address", ""), m.get("ua_address", "")
+    if not derive:
+        if not m:
+            return "", "", ""
+        return _payable(m.get("z_address", ""), m.get("ua_address", "")), m.get("t_address", ""), m.get("ua_address", "")
+    async with _alock(wn):
+        # Every new_address call makes a NEW address, so two requests deriving
+        # at once would hand out two and keep one. The second one waits here,
+        # then finds the first one's addresses on disk.
+        m = _cached_addresses(wn)
+        if m:
             z, t, ua = m.get("z_address", ""), m.get("t_address", ""), m.get("ua_address", "")
             if not _is_sapling(z):
                 return z, t, ua
-            if derive:
-                try:
-                    o = _addr_from_new_address(await azec(wn, "new_address", ["o"]))
-                except Exception as e:
-                    print(f"[addresses] {wn} new_address o: {e!r}"[:300], flush=True)
-                    o = ""
-                if o and not _is_sapling(o):
-                    m.setdefault("sapling_address", z)   # still names this wallet in vault gates
-                    m["z_address"] = o
-                    try:
-                        with open(_meta_path(wn), "w") as f:
-                            json.dump(m, f)
-                    except Exception:
-                        pass
+            try:
+                o = _addr_from_new_address(await azec(wn, "new_address", ["o"]))
+            except Exception as e:
+                print(f"[addresses] {wn} new_address o: {e!r}"[:300], flush=True)
+                o = ""
+            if o and not _is_sapling(o):
+                m.setdefault("sapling_address", z)   # still names this wallet in vault gates
+                m["z_address"] = o
+                if _write_meta(wn, m):   # handed out only once it is saved
                     return o, t, ua
             return _payable(z, ua), t, ua
-    except Exception:
-        pass
+        return await _derive_addresses(wn)
+
+async def _derive_addresses(wn):
+    """A wallet's first addresses. Called under _alock."""
     z = t = ua = ""
     try:
         t = extract_t_addr(await azec(wn, "t_addresses"))
@@ -1146,11 +1181,7 @@ async def _read_addresses(wn, derive=True):
     except Exception as e:
         print(f"[addresses] {wn} new_address oz: {e!r}"[:300], flush=True)
     if z or t:
-        try:
-            with open(_meta_path(wn), "w") as f:
-                json.dump({"z_address": z, "t_address": t, "ua_address": ua}, f)
-        except Exception:
-            pass
+        _write_meta(wn, {"z_address": z, "t_address": t, "ua_address": ua})
     return z, t, ua
 
 def _parse_recovery(res):
@@ -3283,8 +3314,10 @@ async def ensure_escrow():
             # Addresses come from the wallet file; the engine (and its Nym
             # proxies) starts only when a vault actually needs escrow.
             z, t, ua = await _read_addresses(ESCROW_WN, derive=False)
-            escrow_addr.update({"z": z, "t": t, "ua": ua})
-            return bool(z or ua)
+            if z or ua:
+                escrow_addr.update({"z": z, "t": t, "ua": ua})
+                return True
+            # Nothing cached yet: start the engine and derive them below.
         await azec(ESCROW_WN, "sync", ["run"])
         if fresh:
             await asyncio.sleep(2)
@@ -3333,6 +3366,21 @@ def _vault_memo(text, vid):
     the vault, so a send that went to review can be matched to it later."""
     mark = "\n" + _vault_marker(vid)
     return _clip_bytes(text, MEMO_BYTES - len(mark.encode())) + mark
+
+MARK_BYTES = len("\n" + _vault_marker("0" * 16))   # vault ids are 16 hex characters
+
+def _payout_text(label, msg):
+    text = f"ZAIM vault: {label}".strip()
+    return text + "\n\n" + msg if msg else text
+
+def _start_send(v, status):
+    """A payout or refund is about to go to the escrow wallet. It gets the
+    next number, so a person settling a review can tell it is still the same
+    send, and a mark: its memo ends with the vault's marker, which sends made
+    before this code do not. Call under geo_lock, before save_vaults."""
+    v["status"] = status
+    v["send_no"] = int(v.get("send_no", 0) or 0) + 1
+    v["marked"] = True
 
 def throttle_geo(wn, what, limit, window):
     """Per wallet: a script that asks for every spot on the map, or tries a
@@ -3409,6 +3457,11 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
         raise HTTPException(400, detail="A window can run for at most 90 days")
     if len((req.message or "").encode()) > MEMO_MAX:
         raise HTTPException(400, detail="That message is too long for a Zcash memo. Shorten it")
+    label = (req.label or "Unnamed vault")[:60]
+    # The payout memo holds the name, the message and the vault's marker in
+    # 512 bytes: refuse here what would be cut off there.
+    if len(_payout_text(label, req.message or "").encode()) + MARK_BYTES > MEMO_BYTES:
+        raise HTTPException(400, detail="The name and message do not fit in a Zcash memo. Shorten them")
     creator_addr = _claim_addr(session)
     if not creator_addr:
         raise HTTPException(400, detail="Your wallet has no shielded address yet. Reopen it and try again")
@@ -3424,7 +3477,7 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
         vaults[vid] = {
             "id": vid, "creator_wn": wn, "creator_address": creator_addr,
             "creator_ua": session.get("ua_address", ""),
-            "label": (req.label or "Unnamed vault")[:60],
+            "label": label,
             "lat": req.lat, "lng": req.lng, "radius": int(req.radius),
             "zats": zats, "funded_zats": total,
             "message_enc": enc_msg(req.message or ""),
@@ -3591,7 +3644,7 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
         if dist > v["radius"] + slack:
             save_vaults()
             raise HTTPException(403, detail=f"You are {int(dist)}m away. This vault opens within {v['radius']}m")
-        v["status"] = "claiming"
+        _start_send(v, "claiming")
         v["claimed_wn"] = wn
         v["claimed_address"] = to_addr
         save_vaults()
@@ -3599,10 +3652,7 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
     # Payout happens outside the lock: it talks to the chain and takes seconds.
     try:
         msg = dec_msg(v.get("message_enc", ""))
-        text = f"ZAIM vault: {v.get('label', '')}".strip()
-        if msg:
-            text += "\n\n" + msg
-        memo = _vault_memo(text, vault_id)
+        memo = _vault_memo(_payout_text(v.get("label", ""), msg), vault_id)
         await ensure_escrow()
         await azec(ESCROW_WN, "sync", ["run"])
         outputs = [{"address": to_addr, "amount": v["zats"], "memo": memo}]
@@ -3659,7 +3709,7 @@ async def geovault_cancel(vault_id: str, session=Depends(get_session)):
             raise HTTPException(409, detail=f"This vault is {v['status']}")
         if v["status"] == "funding":
             raise HTTPException(409, detail="Wait for funding to land, then cancel")
-        v["status"] = "refunding"
+        _start_send(v, "refunding")
         v["refund_final"] = "cancelled"
         if not v.get("creator_ua"):
             v["creator_ua"] = session.get("ua_address", "")
@@ -3782,6 +3832,23 @@ def _marker_sends(parsed, vid):
     return [t for t in parsed if isinstance(t, dict) and str(t.get("kind", "")).lower() != "received"
             and any(m.rstrip().split("\n")[-1].strip() == mark for m in _memo_lines(t))]
 
+def _old_sends(parsed, v):
+    """Escrow sends made before memos named their vault: to one of this
+    vault's addresses, for exactly its amount."""
+    addrs = {a for a in (v.get("claimed_address"), v.get("creator_address"),
+                         v.get("creator_ua"), _refund_addr(v)) if a}
+    out = []
+    for t in parsed:
+        if not isinstance(t, dict) or str(t.get("kind", "")).lower() == "received":
+            continue
+        try:
+            val = int(t.get("value", 0))
+        except (TypeError, ValueError):
+            continue
+        if val == v["zats"] and str(t.get("recipient_address", "")) in addrs:
+            out.append(t)
+    return out
+
 def _paid_out(parsed, v):
     """The txid of a confirmed escrow send naming this vault: proof that the
     payout or refund waiting in review went out."""
@@ -3855,7 +3922,7 @@ async def _reconcile():
         async with geo_lock:
             if v["status"] != "armed":
                 continue
-            v["status"] = "refunding"
+            _start_send(v, "refunding")
             v["refund_final"] = "expired"
             save_vaults()
         await _refund_vault(v, "expired")
@@ -3897,36 +3964,23 @@ async def admin_geovaults(admin=Depends(get_admin)):
             "refund_txid": v.get("refund_txid", ""), "attempts": len(v.get("attempts", [])),
             "has_message": bool(v.get("message_enc")), "gated": bool(v.get("target_address")),
             "review_of": v.get("review_of", ""), "review_why": v.get("review_why", ""),
-            "funded_by": v.get("funded_by", ""),
+            "funded_by": v.get("funded_by", ""), "marked": bool(v.get("marked")),
         })
     return {"geovaults": out}
 
 class VaultResolveReq(BaseModel):
     paid: bool
     txid: str = ""
+    # For a vault whose send was made before memos named their vault: a person
+    # checked the escrow wallet by hand. A send to the vault's addresses for
+    # its amount still refuses it.
+    force: bool = False
 
 @app.post("/api/admin/geovaults/{vault_id}/resolve")
 async def admin_resolve_vault(vault_id: str, req: VaultResolveReq, admin=Depends(get_admin)):
     """A person settles a vault in review after checking the escrow wallet:
     paid (the payout or refund went out) or not paid (it did not, so the vault
     goes back on the shelf, where cancel or the expiry sweep can try again)."""
-    if not req.paid:
-        # Before a vault goes back on the shelf, look for its send in the escrow
-        # wallet in every state: one still waiting in the mempool can yet
-        # confirm, and putting the vault back then would pay twice.
-        try:
-            await ensure_escrow()
-            await azec(ESCROW_WN, "sync", ["run"])
-            txs = await azec(ESCROW_WN, "value_transfers")
-            parsed = txs if isinstance(txs, list) else parse_transactions(txs)
-        except Exception as e:
-            print(f"[geovault] resolve {vault_id}: escrow scan failed: {e}", flush=True)
-            raise HTTPException(503, detail="Could not read the escrow wallet, so nothing changed. Try again")
-        live = [t for t in _marker_sends(parsed, vault_id) if str(t.get("status", "")).lower() != "failed"]
-        if live:
-            t = live[0]
-            raise HTTPException(409, detail=f"The escrow wallet shows this vault's send ({t.get('status', '')}, "
-                                            f"{t.get('txid', '')}). Settle it as paid, or wait until it fails")
     async with geo_lock:
         v = vaults.get(vault_id)
         if not v:
@@ -3935,13 +3989,41 @@ async def admin_resolve_vault(vault_id: str, req: VaultResolveReq, admin=Depends
             raise HTTPException(409, detail=f"This vault is {v['status']}, not in review")
         if req.paid:
             _settle_review(v, (req.txid or "").strip())
-        else:
-            if v.get("review_of") != "refund":
-                v["claimed_wn"] = ""
-                v["claimed_address"] = ""
-            v["status"] = "armed"
-            v.pop("review_of", None)
-            v.pop("review_why", None)
+            save_vaults()
+            return {"ok": True, "status": v["status"]}
+        if not v.get("marked") and not req.force:
+            raise HTTPException(409, detail="This vault's send was made before memos named their vault, so the "
+                                            "escrow wallet cannot show it failed. Check the escrow wallet by hand, "
+                                            "then send force")
+        send_no, seen = v.get("send_no", 0), dict(v)
+    # Before a vault goes back on the shelf, look for its send in the escrow
+    # wallet in every state: one still waiting in the mempool can yet confirm,
+    # and putting the vault back then would pay twice.
+    try:
+        await ensure_escrow()
+        await azec(ESCROW_WN, "sync", ["run"])
+        txs = await azec(ESCROW_WN, "value_transfers")
+        parsed = txs if isinstance(txs, list) else parse_transactions(txs)
+    except Exception as e:
+        print(f"[geovault] resolve {vault_id}: escrow scan failed: {e}", flush=True)
+        raise HTTPException(503, detail="Could not read the escrow wallet, so nothing changed. Try again")
+    sends = _marker_sends(parsed, vault_id) + ([] if seen.get("marked") else _old_sends(parsed, seen))
+    live = [t for t in sends if str(t.get("status", "")).lower() != "failed"]
+    if live:
+        t = live[0]
+        raise HTTPException(409, detail=f"The escrow wallet shows this vault's send ({t.get('status', '')}, "
+                                        f"{t.get('txid', '')}). Settle it as paid, or wait until it fails")
+    async with geo_lock:
+        v = vaults.get(vault_id)
+        # The scan speaks only for the send that was in review when it began.
+        if not v or v["status"] != "review" or v.get("send_no", 0) != send_no:
+            raise HTTPException(409, detail="This vault changed while the escrow wallet was read. Look again")
+        if v.get("review_of") != "refund":
+            v["claimed_wn"] = ""
+            v["claimed_address"] = ""
+        v["status"] = "armed"
+        v.pop("review_of", None)
+        v.pop("review_why", None)
         save_vaults()
     return {"ok": True, "status": v["status"]}
 
