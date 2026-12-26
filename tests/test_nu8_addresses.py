@@ -9,10 +9,16 @@ import tempfile
 
 import pytest
 
-os.environ.setdefault("WALLET_DIR", tempfile.mkdtemp(prefix="zaim-nu8-"))
+# Never a WALLET_DIR from the shell: these tests write and delete wallet files.
+os.environ["WALLET_DIR"] = tempfile.mkdtemp(prefix="zaim-nu8-")
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def own_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(m, "WDIR", str(tmp_path))
 
 WN = "zw_0123456789abcdef"
 ZS = "zs1" + "q" * 75

@@ -13,7 +13,9 @@ import time
 import pytest
 from fastapi import HTTPException
 
-os.environ.setdefault("WALLET_DIR", tempfile.mkdtemp(prefix="zaim-geo-"))
+# Never a WALLET_DIR from the shell: these tests write the vault ledger and
+# wallet files, and the fixture below moves each test into its own folder.
+os.environ["WALLET_DIR"] = tempfile.mkdtemp(prefix="zaim-geo-")
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
@@ -34,7 +36,10 @@ def run(coro):
 
 
 @pytest.fixture(autouse=True)
-def fresh(monkeypatch):
+def fresh(monkeypatch, tmp_path):
+    monkeypatch.setattr(m, "WDIR", str(tmp_path))
+    monkeypatch.setattr(m, "GEO_FILE", str(tmp_path / "_geovaults.json"))
+    monkeypatch.setattr(m, "VAULT_KEY_FILE", str(tmp_path / "_vault_key"))
     monkeypatch.setattr(m, "vaults", {})
     monkeypatch.setattr(m, "geo_hits", {})
     monkeypatch.setattr(m, "geo_lock", asyncio.Lock())
@@ -93,7 +98,7 @@ def claim(lat=35.0, lng=139.0, acc=0.0, vid="v1", s=None):
     return run(m.geovault_claim(vid, m.VaultClaimReq(lat=lat, lng=lng, accuracy=acc), s or me()))
 
 
-def create(monkeypatch, **kw):
+def create(**kw):
     now = time.time()
     req = dict(label="Drop", lat=35.0, lng=139.0, radius=50, zec=0.5, message="",
                opens_at=now, closes_at=now + 3600, target_address="")
@@ -116,13 +121,13 @@ class TestNotANumber:
     def test_a_vault_cannot_be_made_with_one(self, monkeypatch, field):
         stub(monkeypatch, {})
         with pytest.raises(HTTPException) as e:
-            create(monkeypatch, **{field: NAN})
+            create(**{field: NAN})
         assert e.value.status_code == 400 and m.vaults == {}
 
     def test_nor_with_an_endless_window(self, monkeypatch):
         stub(monkeypatch, {})
         with pytest.raises(HTTPException):
-            create(monkeypatch, closes_at=INF)
+            create(closes_at=INF)
         assert m.vaults == {}
 
     def test_nearby_refuses_it_too(self):
@@ -329,19 +334,19 @@ class TestMoneyGoesWhereItCan:
     def test_a_message_too_long_in_bytes_is_refused_at_create(self, monkeypatch):
         stub(monkeypatch, {})
         with pytest.raises(HTTPException) as e:
-            create(monkeypatch, message="🙂" * 101)   # 101 letters, 404 bytes
+            create(message="🙂" * 101)   # 101 letters, 404 bytes
         assert e.value.status_code == 400 and m.vaults == {}
 
     def test_a_funding_send_with_no_txid_and_no_failure_keeps_its_row(self, monkeypatch):
         stub(monkeypatch, {"quicksend": {"raw": "something new the engine printed"}})
-        out = create(monkeypatch)
+        out = create()
         assert list(m.vaults.values())[0]["status"] == "funding"
         assert "arms by itself" in out["message"]
 
     def test_one_that_clearly_failed_first_leaves_none(self, monkeypatch):
         stub(monkeypatch, {"quicksend": {"raw": "Error: Propose send error. caused by: Invalid address"}})
         with pytest.raises(HTTPException):
-            create(monkeypatch)
+            create()
         assert m.vaults == {}
 
 
@@ -363,3 +368,55 @@ class TestLimits:
         with pytest.raises(HTTPException) as e:
             run(m.geovault_nearby(35.0, 139.0, 5, me()))
         assert e.value.status_code == 429
+
+
+class TestRefundsThatCannotLoop:
+    def test_a_sapling_creator_with_no_unified_address_goes_to_review_not_round_and_round(self, monkeypatch):
+        v = vault(status="refunding", creator_address=ZS, creator_ua="")
+        calls = stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        assert not run(m._refund_vault(v, "expired"))
+        assert (v["status"], v["review_of"]) == ("review", "refund") and "Sapling" in v["review_why"]
+        assert not any(c[1] == "quicksend" for c in calls)
+
+    def test_their_open_wallet_file_gives_the_unified_address(self, monkeypatch):
+        v = vault(status="refunding", creator_wn=ME, creator_address=ZS, creator_ua="")
+        me({"z_address": ZS, "ua_address": UA})
+        calls = stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        assert run(m._refund_vault(v, "expired"))
+        assert json.loads(next(c for c in calls if c[1] == "quicksend")[2])[0]["address"] == UA
+
+    def test_a_cancel_takes_the_unified_address_from_the_creators_session(self, monkeypatch):
+        vault(status="armed", creator_wn=ME, creator_address=ZS, creator_ua="")
+        calls = stub(monkeypatch, {"quicksend": {"txids": [TX]}})
+        run(m.geovault_cancel("v1", me()))
+        assert json.loads(next(c for c in calls if c[1] == "quicksend")[2])[0]["address"] == UA
+        assert m.vaults["v1"]["status"] == "cancelled"
+
+    def test_a_save_that_fails_after_the_refund_went_out_does_not_rearm_it(self, monkeypatch):
+        v = vault(status="refunding")
+        stub(monkeypatch, {"quicksend": {"txids": [TX]}, "save": HTTPException(500, "CLI error")})
+        assert run(m._refund_vault(v, "expired"))
+        assert (v["status"], v["refund_txid"]) == ("expired", TX)
+
+    def test_nor_after_a_payout(self, monkeypatch):
+        vault()
+        stub(monkeypatch, {"quicksend": {"txids": [TX]}, "save": HTTPException(500, "CLI error")})
+        assert claim()["txid"] == TX
+        assert m.vaults["v1"]["status"] == "claimed"
+
+    def test_a_review_row_from_before_review_of_settles_by_what_it_was(self):
+        v = vault(status="review", claimed_wn="")
+        m._settle_review(v, TX)
+        assert v["status"] in ("cancelled", "expired") and v["refund_txid"] == TX
+
+
+class TestWaitWords:
+    def test_a_slowed_claim_says_how_long_to_wait(self, monkeypatch):
+        vault()
+        stub(monkeypatch, {})
+        for _ in range(20):
+            with pytest.raises(HTTPException):
+                claim(lat=36.0)
+        with pytest.raises(HTTPException) as e:
+            claim(lat=36.0)
+        assert e.value.detail == "Too many tries. Try again in 10 minutes"

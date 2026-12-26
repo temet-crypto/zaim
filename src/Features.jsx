@@ -118,7 +118,6 @@ const GeoVisual = () => (
   <div style={{ padding: 12, background: T.white }}>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 9 }}>
       <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, lineHeight: 1, textTransform: "uppercase" }}>Tokyo Drop</div>
-      <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 12, lineHeight: 1, padding: "4px 8px", background: T.teal, color: T.black, textTransform: "uppercase" }}>Live</span>
     </div>
     <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
       <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: T.teal, letterSpacing: -.5 }}>0.5000 ZEC</span>
@@ -193,7 +192,7 @@ const AiVisual = ({ price }) => (
       <div style={{ border: `2px solid ${T.black}`, background: T.off, padding: "7px 9px", fontFamily: F.body, fontSize: 12 }}>
         A transfer where the amount and the parties stay hidden behind a proof.
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginTop: 6 }}>
         <Lbl>ANSWERED IN A SHIELDED MEMO</Lbl>
         {price && <Lbl style={{ color: T.blue }}>{price} a question</Lbl>}
       </div>
@@ -205,7 +204,7 @@ const AiVisual = ({ price }) => (
 const IronwoodVisual = () => (
   <div style={{ background: T.white }}>
     <div style={{ padding: "11px 12px", borderBottom: `2px solid ${T.black}` }}>
-      <Lbl>Moving privately</Lbl>
+      <Lbl>Parts moved</Lbl>
       <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 34, lineHeight: 1, marginTop: 6 }}>3 OF 8</div>
     </div>
     <div style={{ display: "flex", margin: "11px 12px 0", border: `2px solid ${T.black}` }}>
@@ -213,14 +212,18 @@ const IronwoodVisual = () => (
         <div key={i} style={{ flex: 1, height: 10, background: i < 3 ? T.teal : T.white, borderRight: i < 7 ? `2px solid ${T.black}` : "none" }} />
       ))}
     </div>
-    <Lbl style={{ padding: "8px 12px 11px" }}>0.9269 of 2.4718 ZEC moved, 38%</Lbl>
+    <Lbl style={{ padding: "8px 12px 11px" }}>0.9269 of 2.4718 ZEC moved</Lbl>
   </div>
 );
 
 // The server picker, from the list this server really offers.
+const firstThree = (servers, current) => {
+  const top = servers.slice(0, 3), inUse = servers.find((sv) => sv.url === current);
+  return inUse && !top.includes(inUse) ? [...top.slice(0, 2), inUse] : top;
+};
 const ServerVisual = ({ servers, current }) => (
   <div>
-    {servers.slice(0, 3).map((sv, i, all) => {
+    {firstThree(servers, current).map((sv, i, all) => {
       const on = sv.url === current;
       return (
         <div key={sv.url} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 11px", borderBottom: i < all.length - 1 ? `2px solid ${T.black}` : "none", background: on ? T.blue : T.white, color: on ? T.white : T.black }}>
@@ -285,7 +288,10 @@ export default function FeaturesScreen({ onBack }) {
   useEffect(() => {
     apiGet("/health").then(h => setInscriptions(!!h.inscriptions)).catch(() => {});
     apiGet("/ai/quote").then(q => { if (q.relay_configured && q.total_usd > 0) setAiPrice(`$${Number(q.total_usd).toFixed(2)}`); }).catch(() => {});
-    apiGet("/servers").then(r => { if ((r.servers || []).length > 1) setServers(r); }).catch(() => {});
+    apiGet("/servers").then(r => {
+      const list = (r.servers || []).filter(sv => sv && typeof sv.url === "string");
+      if (list.length > 1) setServers({ ...r, servers: list });
+    }).catch(() => {});
   }, []);
   const features = [
     { name: "Messages", desc: "Every message is a shielded payment carrying an encrypted note.", visual: <MessagesVisual /> },
@@ -316,31 +322,31 @@ export default function FeaturesScreen({ onBack }) {
       <div className="mp-band mp-band-w">
         <div className="mp-quip">Read this before you put real money in.</div>
       </div>
-      <Claim n="01" head="Signed in, the server can send">
+      <Claim n="01" head="Signed In, the Server Can Send">
         When you sign in, your seed goes to our server and opens your wallet there. So while you are signed in, this server could move your money. Most wallets do not say that.
       </Claim>
-      <Claim n="02" head="Signing out locks it">
+      <Claim n="02" head="Signing Out Locks It">
         Sign out, or leave it for 30 minutes, and your wallet is locked with a key made from your seed. The open copy is deleted. The server cannot open it again until you sign in. If our server restarts while you are signed in, it may stay open until your next sign in.
       </Claim>
-      <Claim n="03" head="What the lock does not stop">
+      <Claim n="03" head="What the Lock Does Not Stop">
         A stolen disk gives up no locked wallet. A server someone has broken into is a different story: whoever can replay your sign in holds the key.
       </Claim>
-      <Claim n="04" head="You can leave any time">
+      <Claim n="04" head="You Can Leave Any Time">
         Your seed is a standard Zcash seed. Any Zcash wallet opens the same money with it.
       </Claim>
-      <Claim n="05" head="What we see of the AI tab">
+      <Claim n="05" head="What We See of the AI Tab">
         Questions are sealed in your browser, so our server carries bytes it cannot read. The relay and the AI read the question and never learn who asked. We can still see that your account used AI, and what it paid.
       </Claim>
-      <Claim n="06" head="Vault money waits with us">
+      <Claim n="06" head="Vault Money Waits with Us">
         ZEC in a vault sits in a wallet our server holds, until someone opens it or it goes back to you. That wallet stays open the whole time, so a server someone has broken into could move it.
       </Claim>
-      <Claim n="07" head="A vault trusts the phone">
+      <Claim n="07" head="A Vault Trusts the Phone">
         A vault opens for a phone that says it is there. A phone can be made to say that from anywhere. Keep vault amounts small.
       </Claim>
-      <Claim n="08" head="What a swap shows">
-        Swaps go through NEAR Intents. They see the coins, the amounts and the addresses in each swap.
+      <Claim n="08" head="What a Swap Shows">
+        Swaps go through an outside swap service. It sees the coins, the amounts and the addresses in each swap.
       </Claim>
-      <Claim n="09" head="If you want none of this">
+      <Claim n="09" head="If You Want None of This">
         Run ZAIM yourself. The code is public and MIT licensed, and the repo says how.
       </Claim>
 

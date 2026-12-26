@@ -3341,7 +3341,8 @@ def throttle_geo(wn, what, limit, window):
     key = (wn, what)
     hits = [t for t in geo_hits.get(key, []) if now - t < window]
     if len(hits) >= limit:
-        raise HTTPException(429, detail="Too many tries. Wait a minute, then try again")
+        mins = int((window - (now - hits[0])) // 60) + 1
+        raise HTTPException(429, detail=f"Too many tries. Try again in {mins} minute{'s' if mins > 1 else ''}")
     hits.append(now)
     geo_hits[key] = hits
     if len(geo_hits) > 5000:
@@ -3606,7 +3607,7 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
         await azec(ESCROW_WN, "sync", ["run"])
         outputs = [{"address": to_addr, "amount": v["zats"], "memo": memo}]
         result = await azec(ESCROW_WN, "quicksend", [json.dumps(outputs)])
-        await azec(ESCROW_WN, "save")
+        await _save_after_send(v["id"])
         txid = _extract_txid(result)
     except Exception as e:
         # A timeout is the one failure where the payment may still have gone out.
@@ -3660,6 +3661,8 @@ async def geovault_cancel(vault_id: str, session=Depends(get_session)):
             raise HTTPException(409, detail="Wait for funding to land, then cancel")
         v["status"] = "refunding"
         v["refund_final"] = "cancelled"
+        if not v.get("creator_ua"):
+            v["creator_ua"] = session.get("ua_address", "")
         save_vaults()
     ok = await _refund_vault(v, "cancelled")
     if not ok:
@@ -3670,17 +3673,47 @@ async def geovault_cancel(vault_id: str, session=Depends(get_session)):
         raise HTTPException(502, detail="The refund did not go through. The vault is unchanged, try again")
     return {"ok": True, "vault": _vault_public(v, wn)}
 
+async def _save_after_send(vid):
+    """The send already happened, so a save that fails changes nothing about
+    it: the vault must not go back on the shelf and pay a second time."""
+    try:
+        await azec(ESCROW_WN, "save")
+    except Exception as e:
+        print(f"[geovault] save after the send for {vid} failed: {e}", flush=True)
+
+def _refund_addr(v):
+    """Where a refund can go. A creator address saved as Sapling takes no new
+    money since NU8, so their unified address stands in: the one on the vault,
+    else the one in their wallet's file while it is open. "" if neither."""
+    ua = v.get("creator_ua", "")
+    if not ua and _is_sapling(v.get("creator_address")):
+        try:
+            with open(_meta_path(v.get("creator_wn", ""))) as f:
+                ua = json.load(f).get("ua_address", "")
+        except Exception:
+            ua = ""
+    to = _payable(v.get("creator_address", ""), ua)
+    return "" if _is_sapling(to) else to
+
 async def _refund_vault(v, final_status):
     """Escrow -> creator. Used by cancel and by the expiry sweeper."""
+    to = _refund_addr(v)
+    if not to:
+        # Trying again every sweep would fail the same way. A person sends it.
+        async with geo_lock:
+            v["status"] = "review"
+            v["review_of"] = "refund"
+            v["review_why"] = "The creator's saved address is Sapling, which takes no new money since NU8"
+            save_vaults()
+        print(f"[geovault] refund for {v['id']} has no address that takes money; in review", flush=True)
+        return False
     try:
         await ensure_escrow()
         await azec(ESCROW_WN, "sync", ["run"])
-        # a creator address saved as Sapling can take no new money since NU8
-        to = _payable(v["creator_address"], v.get("creator_ua", "")) or v["creator_address"]
         outputs = [{"address": to, "amount": v["zats"],
                     "memo": _vault_memo(f"ZAIM vault returned: {v.get('label', '')}".strip(), v["id"])}]
         result = await azec(ESCROW_WN, "quicksend", [json.dumps(outputs)])
-        await azec(ESCROW_WN, "save")
+        await _save_after_send(v["id"])
         txid = _extract_txid(result)
         if not txid:
             # Unconfirmable: park it. The sweeper runs every 90s and a blind
@@ -3758,7 +3791,7 @@ def _paid_out(parsed, v):
 
 def _settle_review(v, txid):
     """The payout or refund in review went out: finish the vault."""
-    if v.get("review_of") == "refund":
+    if (v.get("review_of") or ("claim" if v.get("claimed_wn") else "refund")) == "refund":
         v["status"] = v.get("refund_final") or ("expired" if time.time() > v["closes_at"] else "cancelled")
         v["refund_txid"] = txid
         v["refunded_at"] = time.time()
@@ -3767,6 +3800,7 @@ def _settle_review(v, txid):
         v["claim_txid"] = txid
         v["claimed_at"] = time.time()
     v.pop("review_of", None)
+    v.pop("review_why", None)
 
 async def reconcile_vaults():
     """Arm funded vaults, settle reviewed ones, refund expired ones. Funding
@@ -3861,7 +3895,8 @@ async def admin_geovaults(admin=Depends(get_admin)):
             "fund_txid": v.get("fund_txid", ""), "claim_txid": v.get("claim_txid", ""),
             "refund_txid": v.get("refund_txid", ""), "attempts": len(v.get("attempts", [])),
             "has_message": bool(v.get("message_enc")), "gated": bool(v.get("target_address")),
-            "review_of": v.get("review_of", ""), "funded_by": v.get("funded_by", ""),
+            "review_of": v.get("review_of", ""), "review_why": v.get("review_why", ""),
+            "funded_by": v.get("funded_by", ""),
         })
     return {"geovaults": out}
 
@@ -3888,6 +3923,7 @@ async def admin_resolve_vault(vault_id: str, req: VaultResolveReq, admin=Depends
                 v["claimed_address"] = ""
             v["status"] = "armed"
             v.pop("review_of", None)
+            v.pop("review_why", None)
         save_vaults()
     return {"ok": True, "status": v["status"]}
 
