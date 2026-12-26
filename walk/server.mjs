@@ -148,8 +148,9 @@ const maker = (r) => ({
 const D = maker(prng("zaim-walk-v1"));         // seed data
 const R = maker(Math.random);                  // made at run time
 
-const ME = { wn: "zw_" + D.hex(16), view_wn: "zv_" + D.hex(16), z: D.z(), t: D.t(), ua: D.ua() };
-const ESCROW = { z: D.z(), ua: D.ua(), t: D.t() };
+// Since NU8 the API hands out Orchard addresses, never Sapling (api/main.py _read_addresses).
+const ME = { wn: "zw_" + D.hex(16), view_wn: "zv_" + D.hex(16), z: D.uo(), t: D.t(), ua: D.ua() };
+const ESCROW = { z: D.uo(), ua: D.ua(), t: D.t() };
 const TREASURY_ADDRESS = D.z();
 const FEE_ADDRESS = D.z();
 const AI_RELAY_ADDRESS = D.uo();
@@ -163,7 +164,7 @@ const IDS = {
   vault: { fountain: D.hex(16), newyear: D.hex(16), trail: D.hex(16), pier: D.hex(16), roof: D.hex(16), canyon: D.hex(16), corner: D.hex(16), bridge: D.hex(16) },
   tx: Array.from({ length: 48 }, () => D.txid()),
   req: Array.from({ length: 4 }, () => D.hex(12)),
-  reqAddr: Array.from({ length: 4 }, () => D.z()),
+  reqAddr: Array.from({ length: 4 }, () => D.uo()),
   swap: Array.from({ length: 5 }, () => [D.hex(8), D.hex(4), D.hex(4), D.hex(4), D.hex(12)].join("-")),
   swapAddr: { sol: D.sol(), sol2: D.sol(), t: D.t(), t2: D.t(), btc: D.btc(), btcRefund: D.btc(), solRefund: D.sol(), solDest: D.sol(), eth: D.eth(), solSig: pick(prng("sig"), B58, 88) },
   ins: [D.txid(), D.txid()],
@@ -1067,7 +1068,7 @@ add("POST", "/api/request/create", AUTH, ({ s, body }) => {
   if (zats <= 0) throw E(400, "Amount too small");
   if (req.memo && bytes(req.memo) > 400) throw E(400, "Keep the note under 400 characters");
   engineRead(s);
-  const address = R.z();
+  const address = R.uo();
   s.selfAddrs.add(address);
   const rec = { id: R.hex(12), address, zats, zec: zats / 1e8, memo: req.memo || "", uri: zip321(address, zats, req.memo || ""),
     created: now(), paid: false, txid: "" };
@@ -1474,7 +1475,7 @@ add("POST", "/api/geovault/create", AUTH, ({ s, session, body }) => {
   if (req.closes_at <= req.opens_at) throw E(400, "The window has to close after it opens");
   if (req.closes_at <= t) throw E(400, "That window has already closed");
   if (req.closes_at - req.opens_at > MAX_WINDOW_SEC) throw E(400, "A window can run for at most 90 days");
-  if ([...(req.message || "")].length > MEMO_MAX) throw E(400, `Message must be under ${MEMO_MAX} characters`);
+  if (Buffer.byteLength(req.message || "") > MEMO_MAX) throw E(400, "That message is too long for a Zcash memo. Shorten it");
   const vid = R.hex(16), total = zats + PAYOUT_RESERVE;
   const v = {
     id: vid, creator_wn: ME.wn, creator_address: session.z_address, label: (req.label || "Unnamed vault").slice(0, 60),
@@ -1535,6 +1536,9 @@ add("GET", "/api/geovault/:vault_id", AUTH, ({ s, session, params }) => {
 
 add("POST", "/api/geovault/:vault_id/claim", AUTH, ({ s, session, params, body }) => {
   const req = validate(body, { lat: ["float", REQUIRED], lng: ["float", REQUIRED], accuracy: ["float", 0] });
+  if (![req.lat, req.lng, req.accuracy].every(Number.isFinite) || Math.abs(req.lat) > 90 || Math.abs(req.lng) > 180 || req.accuracy < 0) {
+    throw E(400, "Your location did not come through. Try again");
+  }
   const toAddr = session.z_address || session.ua_address || "";
   const t = now();
   const v = s.vaults.get(params.vault_id);
@@ -1542,6 +1546,7 @@ add("POST", "/api/geovault/:vault_id/claim", AUTH, ({ s, session, params, body }
   if (v.status === "claimed") throw E(409, "Someone already opened this vault");
   if (v.status === "claiming") throw E(409, "A claim is already going through");
   if (v.status === "funding") throw E(409, "This vault is still being funded");
+  if (v.status === "review") throw E(409, "This vault is being checked. Try again later");
   if (v.status !== "armed") throw E(409, `This vault is ${v.status}`);
   if (t < v.opens_at) throw E(403, "The window has not opened yet");
   if (t > v.closes_at) throw E(403, "The window has closed");
@@ -1627,6 +1632,20 @@ add("POST", "/api/__walk/scenario", OPEN, ({ body }) => {
   if (!SCENARIOS.includes(name)) throw E(400, `Unknown scenario. Use one of: ${SCENARIOS.join(", ")}`);
   setScenario(name);
   return { name: S.name, names: SCENARIOS, since: S.t0 };
+});
+// Someone else's vault next to the walker that opens (or closes) a few seconds
+// from now, so a screen can be watched changing with the clock.
+//   POST /api/__walk/soon {"in": 10}                  opens in 10 s
+//   POST /api/__walk/soon {"in": -60, "closes_in": 8} open now, closes in 8 s
+add("POST", "/api/__walk/soon", OPEN, ({ s, body }) => {
+  const b = body || {}, t = now(), id = R.hex(16), at = offset(Number(b.north ?? 15), Number(b.east ?? 10));
+  s.vaults.set(id, {
+    id, creator_wn: OTHER.a, creator_address: OTHER.az, label: String(b.label || "Soon Drop").slice(0, 60),
+    lat: at.lat, lng: at.lng, radius: 80, zats: 1000000, funded_zats: 1000000 + PAYOUT_RESERVE, message_enc: "", message: "",
+    target_address: "", opens_at: t + Number(b.in ?? 10), closes_at: t + Number(b.closes_in ?? 2 * DAY), status: "armed",
+    fund_txid: R.txid(), created: t - 60, claimed_wn: "", claimed_address: "", claim_txid: "", claimed_at: 0, attempts: [],
+  });
+  return { id };
 });
 add("POST", "/api/__walk/pay", OPEN, ({ s, body }) => {
   const r = body && body.id ? s.requests.find((x) => x.id === body.id) : s.requests.find((x) => !x.paid);

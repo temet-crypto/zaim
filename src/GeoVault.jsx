@@ -359,6 +359,13 @@ function UnlockScreen({ vault, now, onBack, onChanged }) {
     }
     setClaiming(false);
   };
+  // The window opens and closes while this screen is up. Follow it, or a vault
+  // that said SOON would never start looking for you, and a closed one would
+  // still offer OPEN.
+  useEffect(() => {
+    if (state === "active" && phase === "pending") setPhase("scanning");
+    if (state === "expired" && phase !== "unlocked" && phase !== "expired") setPhase("expired");
+  }, [state]);
   useEffect(() => {
     if (phase !== "scanning" || state !== "active") return;
     if (!navigator.geolocation) { setGpsError("This device has no GPS"); setPhase("error"); return; }
@@ -370,6 +377,8 @@ function UnlockScreen({ vault, now, onBack, onChanged }) {
       const a = Math.sin(dLat / 2) ** 2 + Math.cos(latitude * Math.PI / 180) * Math.cos(vault.lat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
       const dist = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
       const acc = Math.max(0, Math.round(accuracy || 0));
+      // the server turns down a fix vaguer than 300 m, so say so here first
+      if (acc > 300) { setGpsError(`Your GPS is off by up to ${fmtDist(acc)}. Try outdoors`); setPhase("error"); return; }
       setUserDist(dist);
       setFix({ lat: latitude, lng: longitude, acc });
       setPhase(dist <= vault.radius + Math.min(acc, vault.radius) ? "near" : "far");
@@ -420,7 +429,7 @@ function UnlockScreen({ vault, now, onBack, onChanged }) {
         )}
         <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
           <Err msg={claimError} />
-          {phase === "near" && !vault.mine && <button className="mp-btn" onClick={claim} disabled={claiming}>{claiming ? "OPENING…" : "OPEN VAULT"}</button>}
+          {phase === "near" && state === "active" && !vault.mine && <button className="mp-btn" onClick={claim} disabled={claiming}>{claiming ? "OPENING…" : "OPEN VAULT"}</button>}
           {phase === "near" && vault.mine && <div className="mp-note">This one is yours. Cancel it from the list to get the ZEC back</div>}
           {phase === "unlocked" && <button className="mp-btn" onClick={onBack}>DONE</button>}
           {(phase === "error" || phase === "far") && state === "active" && <button className="mp-btn" onClick={() => { setPhase("scanning"); setGpsError(""); }}>CHECK AGAIN</button>}

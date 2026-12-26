@@ -223,7 +223,8 @@ class TestApplyFees:
             return 0
         monkeypatch.setattr(m, "_msg_fee_zats", no_fee)
         out, _ = self._run("message", [{"address": "u1friend", "memo": "hello"}])
-        assert "Reply-to: zs1self" in out[0]["memo"]
+        # NU8 closed Sapling to new money, so the reply goes to the unified address.
+        assert "Reply-to: u1self" in out[0]["memo"]
 
     def test_the_treasury_output_carries_no_memo(self, monkeypatch):
         async def some_fee():

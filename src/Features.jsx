@@ -30,10 +30,19 @@ function Feature({ n, name, tag, tagColor, desc, children }) {
 const Lbl = ({ children, color, style }) => (
   <div style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1.5, textTransform: "uppercase", color: color || T.black, ...style }}>{children}</div>
 );
-const Cell = ({ k, v, color, last }) => (
+const Cell = ({ k, v, sub, color, last }) => (
   <div style={{ padding: "9px 11px", borderRight: last ? "none" : `2px solid ${T.black}`, background: T.white }}>
     <Lbl>{k}</Lbl>
     <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 18, lineHeight: 1, marginTop: 5, color: color || T.black }}>{v}</div>
+    {sub && <Lbl style={{ marginTop: 5 }}>{sub}</Lbl>}
+  </div>
+);
+// A row of tabs like the real ones: [label, background, text color].
+const TabRow = ({ tabs }) => (
+  <div style={{ display: "flex", borderBottom: `2px solid ${T.black}` }}>
+    {tabs.map(([k, bg, fg], i) => (
+      <div key={k} style={{ flex: 1, padding: "8px 0", textAlign: "center", fontFamily: F.display, fontWeight: 800, fontSize: 13, textTransform: "uppercase", background: bg, color: fg, borderRight: i < tabs.length - 1 ? `2px solid ${T.black}` : "none" }}>{k}</div>
+    ))}
   </div>
 );
 const FakeField = ({ k, v, mono = true, dim }) => (
@@ -46,26 +55,19 @@ const FakeField = ({ k, v, mono = true, dim }) => (
 const WalletVisual = () => (
   <div>
     <div style={{ padding: "13px 12px", borderBottom: `2px solid ${T.black}` }}>
-      <Lbl style={{ marginBottom: 7 }}>Your balance</Lbl>
       <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 46, lineHeight: .95, letterSpacing: -1.5 }}>2.4718</div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-        <Lbl>ZEC total</Lbl>
-        <span style={{ fontFamily: F.mono, fontSize: 10 }}>$1,247.03</span>
+        <Lbl>ZEC</Lbl>
+        <span style={{ fontFamily: F.mono, fontSize: 10 }}>$1,969.89</span>
       </div>
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", borderBottom: `2px solid ${T.black}` }}>
-      <Cell k="Shielded" v="2.4718" color={T.teal} />
-      <Cell k="Transparent" v="0.0000" color={T.blue} last />
-    </div>
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "11px 12px", background: T.white }}>
-      <div>
-        <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 26, letterSpacing: -.5 }}>$504.31</div>
-        <Lbl style={{ marginTop: 4 }}>ZEC price</Lbl>
-      </div>
-      <div style={{ textAlign: "right" }}>
-        <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 20, color: T.teal, letterSpacing: -.5 }}>+4.62%</div>
-        <Lbl style={{ marginTop: 3 }}>24h</Lbl>
-      </div>
+    <TabRow tabs={[["Send", T.black, T.white], ["Receive", T.teal, T.black], ["Swap", T.blue, T.white]]} />
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "11px 12px", background: T.white }}>
+      <Lbl>ZEC price, 2m ago</Lbl>
+      <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 13, color: T.teal }}>UP 4.62%</span>
+        <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 17, letterSpacing: -.3 }}>$796.95</span>
+      </span>
     </div>
   </div>
 );
@@ -73,7 +75,7 @@ const WalletVisual = () => (
 const SendVisual = () => (
   <div>
     <div style={{ padding: 12, borderBottom: `2px solid ${T.black}` }}>
-      <FakeField k="To" v="zs1w8q4m0hy7v2xk9d3rp6as5ftu1…" />
+      <FakeField k="To" v="u1w8q4m0hy7v2xk9d3rp6as5ftu1…" />
       <FakeField k="Amount, ZEC" v="0.2500" />
       <FakeField k="Memo, optional" v="Dinner, split four ways" mono={false} />
     </div>
@@ -102,40 +104,30 @@ const MessagesVisual = () => (
 
 const SwapVisual = () => (
   <div>
-    <div style={{ display: "flex", borderBottom: `2px solid ${T.black}` }}>
-      {["BTC", "ETH", "SOL", "USDC"].map((a, i) => (
-        <div key={a} style={{ flex: 1, padding: "9px 0", textAlign: "center", fontFamily: F.display, fontWeight: 800, fontSize: 13, borderRight: i < 3 ? `2px solid ${T.black}` : "none", background: a === "SOL" ? T.blue : T.off, color: a === "SOL" ? T.white : T.black }}>{a}</div>
-      ))}
-    </div>
+    <TabRow tabs={[["Buy ZEC", T.teal, T.black], ["Sell ZEC", T.off, T.black]]} />
+    <TabRow tabs={["BTC", "ETH", "SOL", "USDC"].map((a) => [a, a === "SOL" ? T.blue : T.off, a === "SOL" ? T.white : T.black])} />
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", borderBottom: `2px solid ${T.black}` }}>
-      <Cell k="You send" v="4.0000" />
-      <Cell k="You get about" v="1.6214" color={T.teal} last />
+      <Cell k="You pay" v="4.0000" sub="$238.96" />
+      <Cell k="You get about" v="0.2969" sub="$236.61" color={T.teal} last />
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: T.white }}>
-      <Cell k="Est time" v="~46s" />
-      <Cell k="Slippage" v="1%" last />
-    </div>
+    <div style={{ padding: "9px 11px", background: T.white }}><Lbl style={{ textWrap: "pretty" }}>About 46 seconds. The price can move up to 1%</Lbl></div>
   </div>
 );
 
 const GeoVisual = () => (
   <div style={{ padding: 12, background: T.white }}>
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 9 }}>
-      <div>
-        <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, lineHeight: 1, textTransform: "uppercase" }}>Tokyo Drop</div>
-        <Lbl style={{ marginTop: 4 }}>35.6620, 139.7038</Lbl>
-      </div>
-      <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 12, lineHeight: 1, padding: "4px 8px", background: T.teal, color: T.black, textTransform: "uppercase" }}>In range</span>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 9 }}>
+      <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, lineHeight: 1, textTransform: "uppercase" }}>Tokyo Drop</div>
+      <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 12, lineHeight: 1, padding: "4px 8px", background: T.teal, color: T.black, textTransform: "uppercase" }}>Live</span>
     </div>
-    <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 10, flexWrap: "wrap" }}>
+    <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
       <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 19, color: T.teal, letterSpacing: -.5 }}>0.5000 ZEC</span>
-      <span style={{ fontFamily: F.mono, fontSize: 10 }}>within 50 m</span>
-      <span style={{ fontFamily: F.display, fontWeight: 800, fontSize: 10, lineHeight: 1, padding: "2px 6px", background: T.blue, color: T.white, textTransform: "uppercase" }}>MSG</span>
+      <Lbl>120 m away, with a note</Lbl>
     </div>
     <div style={{ height: 8, border: `2px solid ${T.black}`, background: T.blueTint, overflow: "hidden", marginBottom: 7 }}>
       <div style={{ height: "100%", width: "62%", background: T.teal }} />
     </div>
-    <Lbl color={T.teal}>Closes in 02h 14m</Lbl>
+    <Lbl>Closes in 2h 14m</Lbl>
   </div>
 );
 
@@ -143,18 +135,17 @@ const RequestVisual = () => (
   <div style={{ display: "flex", alignItems: "stretch" }}>
     <div style={{ padding: 12, borderRight: `2px solid ${T.black}`, background: T.white, display: "flex", alignItems: "center" }}>
       <div style={{ padding: 5, border: `2px solid ${T.black}` }}>
-        <QRCodeSVG value="zcash:zs1demo7request4visual9only?amount=0.25" size={74} />
+        <QRCodeSVG value="zcash:u1demo7request4visual9only?amount=0.25" size={74} />
       </div>
     </div>
     <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ padding: "9px 11px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
-        <Lbl>Requesting</Lbl>
+      <div style={{ padding: "9px 11px", borderBottom: `2px solid ${T.black}`, background: T.blue, color: T.white }}>
+        <Lbl color={T.white}>Asking for</Lbl>
         <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, lineHeight: 1, marginTop: 4 }}>0.2500 ZEC</div>
       </div>
       <div style={{ padding: "9px 11px", background: T.white }}>
         <Lbl color={T.blue}>A fresh address each time</Lbl>
-        <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 4, wordBreak: "break-all", opacity: .7 }}>zcash:zs1kq…x2f?amount=0.25</div>
-        <span style={{ display: "inline-block", marginTop: 6, fontFamily: F.display, fontWeight: 800, fontSize: 10, padding: "2px 6px", background: T.teal, color: T.black, textTransform: "uppercase" }}>Paid</span>
+        <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 4, wordBreak: "break-all", opacity: .7 }}>zcash:u1kq…x2f?amount=0.25</div>
       </div>
     </div>
   </div>
@@ -162,19 +153,18 @@ const RequestVisual = () => (
 
 const SyncVisual = () => (
   <div>
-    {[["N", "Naomi", "zs1w8q…tu1"], ["M", "Marcus", "u1kf…3lsv"]].map(([i, name, addr], idx) => (
+    {[["N", "Naomi", "u1w8q…tu1"], ["M", "Marcus", "u1kf…3lsv"]].map(([i, name, addr]) => (
       <div key={name} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 11px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
         <div style={{ width: 30, height: 30, background: T.blue, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: F.display, fontWeight: 800, fontSize: 14, flexShrink: 0 }}>{i}</div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: F.body, fontWeight: 700, fontSize: 13 }}>{name}</div>
           <div style={{ fontFamily: F.mono, fontSize: 10, opacity: .7 }}>{addr}</div>
         </div>
-        <span style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1, color: T.teal, textTransform: "uppercase" }}>On chain</span>
       </div>
     ))}
-    <div style={{ padding: "8px 11px", background: T.white }}>
-      <Lbl color={T.blue}>Sealed notes to yourself</Lbl>
-      <div style={{ fontFamily: F.mono, fontSize: 10, marginTop: 4, opacity: .7 }}>Only your seed reads them</div>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "9px 11px", background: T.white }}>
+      <Lbl>Contacts backed up Dec 12</Lbl>
+      <span style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: T.blue, textDecoration: "underline" }}>Back up</span>
     </div>
   </div>
 );
@@ -190,7 +180,7 @@ const SeedVisual = () => (
   </div>
 );
 
-const AiVisual = () => (
+const AiVisual = ({ price }) => (
   <div>
     <div style={{ padding: "11px 12px", borderBottom: `2px solid ${T.black}` }}>
       <Lbl>ANONYMOUS QUESTION</Lbl>
@@ -205,9 +195,54 @@ const AiVisual = () => (
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6 }}>
         <Lbl>ANSWERED IN A SHIELDED MEMO</Lbl>
-        <Lbl style={{ color: T.blue }}>0.0008 ZEC</Lbl>
+        {price && <Lbl style={{ color: T.blue }}>{price} a question</Lbl>}
       </div>
     </div>
+  </div>
+);
+
+// Ironwood: the move to the new pool, in equal parts over time.
+const IronwoodVisual = () => (
+  <div style={{ background: T.white }}>
+    <div style={{ padding: "11px 12px", borderBottom: `2px solid ${T.black}` }}>
+      <Lbl>Moving privately</Lbl>
+      <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 34, lineHeight: 1, marginTop: 6 }}>3 OF 8</div>
+    </div>
+    <div style={{ display: "flex", margin: "11px 12px 0", border: `2px solid ${T.black}` }}>
+      {Array.from({ length: 8 }, (_, i) => (
+        <div key={i} style={{ flex: 1, height: 10, background: i < 3 ? T.teal : T.white, borderRight: i < 7 ? `2px solid ${T.black}` : "none" }} />
+      ))}
+    </div>
+    <Lbl style={{ padding: "8px 12px 11px" }}>0.9269 of 2.4718 ZEC moved, 38%</Lbl>
+  </div>
+);
+
+// The server picker, from the list this server really offers.
+const ServerVisual = ({ servers, current }) => (
+  <div>
+    {servers.slice(0, 3).map((sv, i, all) => {
+      const on = sv.url === current;
+      return (
+        <div key={sv.url} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 11px", borderBottom: i < all.length - 1 ? `2px solid ${T.black}` : "none", background: on ? T.blue : T.white, color: on ? T.white : T.black }}>
+          <span style={{ width: 12, height: 12, border: `2px solid ${on ? T.white : T.black}`, background: on ? T.white : "transparent", flexShrink: 0 }} />
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontFamily: F.body, fontWeight: 600, fontSize: 13 }}>{sv.label}</span>
+            <span style={{ display: "block", fontFamily: F.mono, fontSize: 10, marginTop: 2 }}>{sv.url.replace("https://", "")}</span>
+          </span>
+        </div>
+      );
+    })}
+  </div>
+);
+
+// The onion address nginx serves (nginx/zaim-api.conf). Shown only on this
+// project's own site: a copy someone runs has its own, or none.
+const ONION = "kqf4zqfqw4knv7u6plpgaqpzcovy5mqdzjlbmn6zfsmo33vdu57qe5qd.onion";
+const OUR_SITE = import.meta.env.DEV || (typeof location !== "undefined" && (/(^|\.)zaimwallet\.com$/.test(location.hostname) || location.hostname === ONION));
+const TorVisual = () => (
+  <div style={{ padding: 12, background: T.white }}>
+    <Lbl style={{ marginBottom: 6 }}>Open in Tor Browser</Lbl>
+    <div style={{ border: `2px solid ${T.black}`, background: T.off, padding: "8px 10px", fontFamily: F.mono, fontSize: 11, lineHeight: 1.45, overflowWrap: "anywhere" }}>{ONION}</div>
   </div>
 );
 
@@ -242,67 +277,40 @@ function InscriptionVisual() {
 }
 
 export default function FeaturesScreen({ onBack }) {
-  // Advertise it only where it exists. The screen renders before sign in, so
-  // this comes off the unauthenticated health route.
+  // The screen renders before sign in, so everything live here comes off
+  // routes that need no session. A fact that does not load is left out.
   const [inscriptions, setInscriptions] = useState(false);
+  const [aiPrice, setAiPrice] = useState("");
+  const [servers, setServers] = useState(null);
   useEffect(() => {
     apiGet("/health").then(h => setInscriptions(!!h.inscriptions)).catch(() => {});
+    apiGet("/ai/quote").then(q => { if (q.relay_configured && q.total_usd > 0) setAiPrice(`$${Number(q.total_usd).toFixed(2)}`); }).catch(() => {});
+    apiGet("/servers").then(r => { if ((r.servers || []).length > 1) setServers(r); }).catch(() => {});
   }, []);
+  const features = [
+    { name: "Messages", desc: "Every message is a shielded payment carrying an encrypted note.", visual: <MessagesVisual /> },
+    { name: "Private AI", desc: "Ask from a separate account. The question is sealed on your device, and only your browser can open the answer.", visual: <AiVisual price={aiPrice} /> },
+    { name: "Vaults", tag: "IN TESTING", tagColor: T.red, desc: "Leave ZEC at a place. The first phone that says it is there in time opens it. If nobody does, it comes back.", visual: <GeoVisual /> },
+    { name: "Swaps", desc: "Buy or sell ZEC with BTC, ETH, SOL or USDC. Any other coin goes through ZAIM Swap. No account.", visual: <SwapVisual /> },
+    { name: "Wallet", desc: "Your balance, the ZEC price and every payment, on one screen. Send, receive or swap from there.", visual: <WalletVisual /> },
+    { name: "Send ZEC", desc: "Pay any Zcash address, with an encrypted note.", visual: <SendVisual /> },
+    { name: "Requests", desc: "Ask for an exact amount with a link or a code. A fresh address every time, and it shows paid by itself.", visual: <RequestVisual /> },
+    { name: "Contacts That Follow You", desc: "Back up your contacts to the chain, sealed, for about 0.001 ZEC. A new device with your seed gets them back.", visual: <SyncVisual /> },
+    { name: "Seed Sign In", desc: "No name, no password. Your seed is the sign in.", visual: <SeedVisual /> },
+    { name: "Ironwood", desc: "Zcash has a new pool, Ironwood. ZAIM moves your ZEC there in equal parts over time, so the moves look like everyone else's. Or all at once.", visual: <IronwoodVisual /> },
+    servers && { name: "Pick Your Server", desc: servers.same_operator ? "Choose the Zcash server ZAIM reads the chain through. Today the same people run all of them." : "Choose the Zcash server ZAIM reads the chain through.", visual: <ServerVisual servers={servers.servers} current={servers.default} /> },
+    OUR_SITE && { name: "Tor", desc: "Open ZAIM at its .onion address in Tor Browser. Your visit stays inside Tor the whole way.", visual: <TorVisual /> },
+    inscriptions && { name: "Inscriptions", tag: "PUBLIC", tagColor: T.red, desc: "Write a small file onto Zcash, in the open, for good. Anyone can read it.", visual: <InscriptionVisual /> },
+  ].filter(Boolean);
   return (
     <div className="mp-scroll">
       <Head title="Features" onBack={onBack} />
 
-      <Feature n="01" name="Messages"
-        desc="Every message is a shielded payment carrying an encrypted note.">
-        <MessagesVisual />
-      </Feature>
-
-      <Feature n="02" name="Private AI" tag="LIVE" tagColor={T.teal}
-        desc="Ask from a separate account. The question is sealed on your device, and only your browser can open the answer.">
-        <AiVisual />
-      </Feature>
-
-      <Feature n="03" name="Vaults" tag="IN TESTING" tagColor={T.red}
-        desc="Leave ZEC at a place. Whoever gets there in time opens it. If nobody does, it comes back.">
-        <GeoVisual />
-      </Feature>
-
-      <Feature n="04" name="Swaps"
-        desc="Trade BTC, ETH, SOL or USDC for ZEC and back. No account.">
-        <SwapVisual />
-      </Feature>
-
-      <Feature n="05" name="Wallet"
-        desc="Your balance, the ZEC price and every payment, on one screen.">
-        <WalletVisual />
-      </Feature>
-
-      <Feature n="06" name="Send ZEC"
-        desc="Pay any Zcash address, with an encrypted note.">
-        <SendVisual />
-      </Feature>
-
-      <Feature n="07" name="Requests"
-        desc="Ask for an exact amount with a link or a code. A fresh address every time.">
-        <RequestVisual />
-      </Feature>
-
-      <Feature n="08" name="Contacts That Follow You"
-        desc="Your contacts ride the chain, sealed. A new device with your seed gets them back.">
-        <SyncVisual />
-      </Feature>
-
-      <Feature n="09" name="Seed Sign In"
-        desc="No name, no password. Your seed is the sign in.">
-        <SeedVisual />
-      </Feature>
-
-      {inscriptions && (
-        <Feature n="10" name="Inscriptions" tag="PUBLIC" tagColor={T.red}
-          desc="Write a small file onto Zcash, in the open, for good. Anyone can read it.">
-          <InscriptionVisual />
+      {features.map((f, i) => (
+        <Feature key={f.name} n={String(i + 1).padStart(2, "0")} name={f.name} tag={f.tag} tagColor={f.tagColor} desc={f.desc}>
+          {f.visual}
         </Feature>
-      )}
+      ))}
 
       <div className="mp-section">The Honest Part</div>
       <div className="mp-band mp-band-w">
@@ -312,10 +320,10 @@ export default function FeaturesScreen({ onBack }) {
         When you sign in, your seed goes to our server and opens your wallet there. So while you are signed in, this server could move your money. Most wallets do not say that.
       </Claim>
       <Claim n="02" head="Signing out locks it">
-        Sign out, or leave it for 30 minutes, and your wallet is locked with a key made from your seed. The open copy is deleted. The server cannot open it again until you sign in.
+        Sign out, or leave it for 30 minutes, and your wallet is locked with a key made from your seed. The open copy is deleted. The server cannot open it again until you sign in. If our server restarts while you are signed in, it may stay open until your next sign in.
       </Claim>
       <Claim n="03" head="What the lock does not stop">
-        A stolen disk gives up nothing. A server someone has broken into is a different story: whoever can replay your sign in holds the key.
+        A stolen disk gives up no locked wallet. A server someone has broken into is a different story: whoever can replay your sign in holds the key.
       </Claim>
       <Claim n="04" head="You can leave any time">
         Your seed is a standard Zcash seed. Any Zcash wallet opens the same money with it.
@@ -323,7 +331,16 @@ export default function FeaturesScreen({ onBack }) {
       <Claim n="05" head="What we see of the AI tab">
         Questions are sealed in your browser, so our server carries bytes it cannot read. The relay and the AI read the question and never learn who asked. We can still see that your account used AI, and what it paid.
       </Claim>
-      <Claim n="06" head="If you want none of this">
+      <Claim n="06" head="Vault money waits with us">
+        ZEC in a vault sits in a wallet our server holds, until someone opens it or it goes back to you. That wallet stays open the whole time, so a server someone has broken into could move it.
+      </Claim>
+      <Claim n="07" head="A vault trusts the phone">
+        A vault opens for a phone that says it is there. A phone can be made to say that from anywhere. Keep vault amounts small.
+      </Claim>
+      <Claim n="08" head="What a swap shows">
+        Swaps go through NEAR Intents. They see the coins, the amounts and the addresses in each swap.
+      </Claim>
+      <Claim n="09" head="If you want none of this">
         Run ZAIM yourself. The code is public and MIT licensed, and the repo says how.
       </Claim>
 

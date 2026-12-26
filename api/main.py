@@ -17,7 +17,7 @@ Notes:
   - Wallet identity = fingerprint of the normalized seed (sha256, 16 hex chars).
     Same seed always lands in the same wallet, from any device, no account row.
 """
-import os, json, time, uuid, hashlib, hmac, secrets, asyncio, subprocess, re, socket
+import os, json, time, uuid, hashlib, hmac, secrets, asyncio, subprocess, re, socket, math
 import tarfile, shutil, io, base64, gzip, urllib.parse
 from decimal import Decimal, ROUND_DOWN
 from datetime import datetime
@@ -404,7 +404,10 @@ SPEND_COMMANDS = {"quicksend", "confirm", "quickshield", "transmit", "drain", "m
 # zingo errors raised while proposing, before any transaction exists: the only
 # spend failures that are safe to report as "did not happen".
 PRE_BUILD_ERRORS = ("Propose send error", "Insufficient balance", "Invalid address",
-                    "invalid address", "not a valid", "Parse error", "Review the plan")
+                    "invalid address", "not a valid", "Parse error", "Review the plan",
+                    "accepts no new funds")
+# The engine's words when a payment would add money to Sapling after NU8.
+SAPLING_CLOSED = "accepts no new funds"
 OUTCOME_UNKNOWN = ("The network did not confirm this transaction, but it may still go through. "
                    "Check your transactions before sending again")
 # Sub commands of the migration that only read or stop. Nothing can reach the
@@ -540,6 +543,9 @@ def _zec_in_session(s, wn, command, args=None):
                 raise HTTPException(409, detail="Your wallet is still catching up with the network. "
                                                 "Try again in a few minutes")
             raise HTTPException(400, detail="Not enough ZEC for this amount plus the network fee")
+        if _spends(command, args) and SAPLING_CLOSED in text:
+            raise HTTPException(400, detail="That address is an old kind that stopped taking new money "
+                                            "in a Zcash upgrade. Ask them for one that starts with u1")
         raise HTTPException(500, detail="CLI error: " + _safe_cli_error(text))
     except zs.CommandTimeout:
         raise HTTPException(504, detail="Timeout")
@@ -1074,16 +1080,53 @@ def _addr_from_new_address(res):
                 return a
     return ""
 
-async def _read_addresses(wn):
+# From NU8 (mainnet block 3,685,000, 2026-12-17) no transaction may add value
+# to the Sapling pool, so a Sapling address can only be paid from Sapling
+# funds, which few wallets still hold. Every address we hand out to be paid is
+# a unified address with an Orchard receiver; money sent to it lands in
+# Ironwood. The shielded address keeps its old field name, z_address.
+SAPLING_PREFIXES = ("zs1", "ztestsapling1")
+
+
+def _is_sapling(addr):
+    return str(addr or "").startswith(SAPLING_PREFIXES)
+
+
+def _payable(z, ua):
+    """The address to be paid at: z, unless it is Sapling and a unified one exists."""
+    return ua if _is_sapling(z) and ua else z
+
+
+async def _read_addresses(wn, derive=True):
     """Addresses are derived once and cached in zaim-meta.json INSIDE the
     wallet dir, so they seal and unseal with the wallet. Derivation order is
-    fixed (z then oz), so a fresh restore of the same seed reproduces the
-    same addresses."""
+    fixed (o then oz), so a fresh restore of the same seed reproduces the
+    same addresses. A Sapling z_address cached before NU8 is replaced by a
+    new Orchard one the first time the engine is up (derive=True); until
+    then the unified address, which has an Orchard receiver, stands in."""
     try:
         with open(_meta_path(wn)) as f:
             m = json.load(f)
         if m.get("z_address") or m.get("t_address"):
-            return m.get("z_address", ""), m.get("t_address", ""), m.get("ua_address", "")
+            z, t, ua = m.get("z_address", ""), m.get("t_address", ""), m.get("ua_address", "")
+            if not _is_sapling(z):
+                return z, t, ua
+            if derive:
+                try:
+                    o = _addr_from_new_address(await azec(wn, "new_address", ["o"]))
+                except Exception as e:
+                    print(f"[addresses] {wn} new_address o: {e!r}"[:300], flush=True)
+                    o = ""
+                if o and not _is_sapling(o):
+                    m.setdefault("sapling_address", z)   # still names this wallet in vault gates
+                    m["z_address"] = o
+                    try:
+                        with open(_meta_path(wn), "w") as f:
+                            json.dump(m, f)
+                    except Exception:
+                        pass
+                    return o, t, ua
+            return _payable(z, ua), t, ua
     except Exception:
         pass
     z = t = ua = ""
@@ -1092,12 +1135,12 @@ async def _read_addresses(wn):
     except Exception as e:
         print(f"[addresses] {wn} t_addresses: {e!r}"[:300], flush=True)
     try:
-        res = await azec(wn, "new_address", ["z"])
+        res = await azec(wn, "new_address", ["o"])
         z = _addr_from_new_address(res)
         if not z:
-            print(f"[addresses] {wn} new_address z unparsed: {str(res)[:200]}", flush=True)
+            print(f"[addresses] {wn} new_address o unparsed: {str(res)[:200]}", flush=True)
     except Exception as e:
-        print(f"[addresses] {wn} new_address z: {e!r}"[:300], flush=True)
+        print(f"[addresses] {wn} new_address o: {e!r}"[:300], flush=True)
     try:
         ua = _addr_from_new_address(await azec(wn, "new_address", ["oz"]))
     except Exception as e:
@@ -1378,7 +1421,7 @@ async def _apply_fees(session, kind, outputs):
     """Add the same fee output, and the same padding, that the seed-session
     endpoints add. Returns the outputs to sign and the fee charged."""
     if kind == "message":
-        reply_addr = session.get("z_address", "")
+        reply_addr = _payable(session.get("z_address", ""), session.get("ua_address", ""))
         out = []
         for o in outputs:
             memo = (o.get("memo") or "") + (f"\nReply-to: {reply_addr}" if reply_addr else "")
@@ -1563,7 +1606,7 @@ async def get_address(session=Depends(get_session)):
     z = session.get("z_address", "")
     t = session.get("t_address", "")
     ua = session.get("ua_address", "")
-    if not z or not t:
+    if not z or not t or _is_sapling(z):
         z2, t2, ua2 = await _read_addresses(session["wallet_name"])
         z, t, ua = z2 or z, t2 or t, ua2 or ua
         session.update({"z_address": z, "t_address": t, "ua_address": ua})
@@ -1829,7 +1872,7 @@ async def send_message(req: MsgReq, session=Depends(get_session)):
     wn = session["wallet_name"]
     if not req.message or not req.message.strip():
         raise HTTPException(400, detail="The message is empty")
-    reply_addr = session.get("z_address", "")
+    reply_addr = _payable(session.get("z_address", ""), session.get("ua_address", ""))
     memo = req.message + (f"\nReply-to: {reply_addr}" if reply_addr else "")
     over = len(memo.encode("utf-8")) - MEMO_BYTES_MAX
     if over > 0:
@@ -1939,8 +1982,8 @@ async def request_create(req: RequestCreateReq, session=Depends(get_session)):
         raise HTTPException(400, detail="Amount too small")
     if req.memo and len(req.memo.encode("utf-8")) > 400:
         raise HTTPException(400, detail="Keep the note under 400 characters")
-    addr = _addr_from_new_address(await azec(wn, "new_address", ["z"]))
-    if not addr:
+    addr = _addr_from_new_address(await azec(wn, "new_address", ["o"]))
+    if not addr or _is_sapling(addr):
         raise HTTPException(502, detail="Could not derive a fresh address. Try again")
     await azec(wn, "save")
     rec = {
@@ -2052,8 +2095,8 @@ class SyncPushReq(BaseModel):
 @app.post("/api/sync/push")
 async def sync_push(req: SyncPushReq, session=Depends(get_session)):
     wn = session["wallet_name"]
-    z = session.get("z_address", "")
-    if not z:
+    z = _payable(session.get("z_address", ""), session.get("ua_address", ""))
+    if not z or _is_sapling(z):
         z, _, _ = await _read_addresses(wn)
     if not z:
         raise HTTPException(400, detail="The wallet has no shielded address yet")
@@ -3151,9 +3194,13 @@ MAX_ACCURACY_M = 300                  # a fix vaguer than this proves nothing
 MAX_WINDOW_SEC = 90 * 86400
 FUNDING_GRACE_SEC = 2 * 3600          # unmatched funding tx after this = give up on the vault
 MEMO_MAX = 400                        # zcash memo is 512 bytes; leave room for the label line
+MEMO_BYTES = 512                      # what a Zcash memo holds: bytes, not letters
+FUNDING_LATE_SEC = 7 * 86400          # funding that lands this late still arms an "unfunded" vault
 
 vaults = {}
 geo_lock = asyncio.Lock()             # single uvicorn worker, so this is the whole story on races
+reconcile_lock = asyncio.Lock()       # one sweep at a time: two would arm or refund the same vault twice
+geo_hits = {}                         # (wallet, what) -> [timestamps], for the per-wallet limits
 escrow_addr = {"z": "", "t": "", "ua": ""}
 
 def save_vaults():
@@ -3170,6 +3217,17 @@ def load_vaults():
                 vaults = json.load(f)
     except Exception:
         vaults = {}
+    # A payout or refund under way when the process stopped may or may not
+    # have gone out. Trying again could pay twice, so it waits in review until
+    # the escrow wallet shows the send, or a person settles it.
+    changed = False
+    for v in vaults.values():
+        if v.get("status") in ("claiming", "refunding"):
+            v["review_of"] = "claim" if v["status"] == "claiming" else "refund"
+            v["status"] = "review"
+            changed = True
+    if changed:
+        save_vaults()
 
 def _vault_key():
     """Key for message-at-rest encryption. Generated once, kept 0600 next to the
@@ -3224,7 +3282,7 @@ async def ensure_escrow():
         if ZINGO_SESSIONS and not fresh:
             # Addresses come from the wallet file; the engine (and its Nym
             # proxies) starts only when a vault actually needs escrow.
-            z, t, ua = await _read_addresses(ESCROW_WN)
+            z, t, ua = await _read_addresses(ESCROW_WN, derive=False)
             escrow_addr.update({"z": z, "t": t, "ua": ua})
             return bool(z or ua)
         await azec(ESCROW_WN, "sync", ["run"])
@@ -3241,10 +3299,54 @@ async def ensure_escrow():
         return False
 
 def _escrow_pay_addr():
-    return escrow_addr.get("z") or escrow_addr.get("ua") or ""
+    return _payable(escrow_addr.get("z", ""), escrow_addr.get("ua", "")) or escrow_addr.get("ua") or ""
 
 def _claim_addr(session):
-    return session.get("z_address") or session.get("ua_address") or ""
+    return _payable(session.get("z_address", ""), session.get("ua_address", "")) or session.get("ua_address") or ""
+
+def _my_addrs(session):
+    """Every address that names this wallet: today's, the unified one, and the
+    Sapling one it had before NU8, so a vault gated to that one still opens."""
+    out = {session.get("z_address", ""), session.get("ua_address", "")}
+    try:
+        with open(_meta_path(session["wallet_name"])) as f:
+            out.add(json.load(f).get("sapling_address", ""))
+    except Exception:
+        pass
+    out.discard("")
+    return out
+
+def _finite(*xs):
+    """JSON parsing here accepts NaN and Infinity, and NaN fails every
+    comparison, so it would slip past each range check below."""
+    return all(isinstance(x, (int, float)) and math.isfinite(x) for x in xs)
+
+def _clip_bytes(text, n):
+    """At most n bytes of UTF-8, never cutting a letter in half."""
+    return text.encode()[:n].decode("utf-8", "ignore")
+
+def _vault_marker(vid):
+    return f"#{vid}"
+
+def _vault_memo(text, vid):
+    """A payout or refund memo: the text cut to fit, then a last line naming
+    the vault, so a send that went to review can be matched to it later."""
+    mark = "\n" + _vault_marker(vid)
+    return _clip_bytes(text, MEMO_BYTES - len(mark.encode())) + mark
+
+def throttle_geo(wn, what, limit, window):
+    """Per wallet: a script that asks for every spot on the map, or tries a
+    claim from a thousand made up places, slows to a walk."""
+    now = time.time()
+    key = (wn, what)
+    hits = [t for t in geo_hits.get(key, []) if now - t < window]
+    if len(hits) >= limit:
+        raise HTTPException(429, detail="Too many tries. Wait a minute, then try again")
+    hits.append(now)
+    geo_hits[key] = hits
+    if len(geo_hits) > 5000:
+        for k in [k for k, v in geo_hits.items() if not v or now - v[-1] > 3600]:
+            geo_hits.pop(k, None)
 
 def _vault_public(v, viewer_wn=None, lat=None, lng=None):
     """What a caller is allowed to see. The message is never included: it is
@@ -3284,6 +3386,8 @@ class VaultClaimReq(BaseModel):
 @app.post("/api/geovault/create")
 async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
     wn = session["wallet_name"]
+    if not _finite(req.lat, req.lng, req.zec, req.opens_at, req.closes_at):
+        raise HTTPException(400, detail="Some of those numbers are not valid")
     if not await ensure_escrow() or not _escrow_pay_addr():
         raise HTTPException(503, detail="Escrow is not available right now. Try again shortly")
     if not (-90 <= req.lat <= 90) or not (-180 <= req.lng <= 180):
@@ -3302,8 +3406,8 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
         raise HTTPException(400, detail="That window has already closed")
     if req.closes_at - req.opens_at > MAX_WINDOW_SEC:
         raise HTTPException(400, detail="A window can run for at most 90 days")
-    if len(req.message or "") > MEMO_MAX:
-        raise HTTPException(400, detail=f"Message must be under {MEMO_MAX} characters")
+    if len((req.message or "").encode()) > MEMO_MAX:
+        raise HTTPException(400, detail="That message is too long for a Zcash memo. Shorten it")
     creator_addr = _claim_addr(session)
     if not creator_addr:
         raise HTTPException(400, detail="Your wallet has no shielded address yet. Reopen it and try again")
@@ -3318,6 +3422,7 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
     async with geo_lock:
         vaults[vid] = {
             "id": vid, "creator_wn": wn, "creator_address": creator_addr,
+            "creator_ua": session.get("ua_address", ""),
             "label": (req.label or "Unnamed vault")[:60],
             "lat": req.lat, "lng": req.lng, "radius": int(req.radius),
             "zats": zats, "funded_zats": total,
@@ -3360,17 +3465,26 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
     # No txid, no vault: never keep an escrow row the chain will not back.
     fund_txid = _extract_txid(result)
     if not fund_txid:
-        await _drop_row()
         raw = json.dumps(result, default=str).lower()
         print(f"[geovault] funding send produced no txid: {str(result)[:300]}", flush=True)
         if "insufficient" in raw or "not enough" in raw or "no funds" in raw:
+            await _drop_row()
             raise HTTPException(400, detail=f"Not enough ZEC. A {zats / 1e8:.4f} ZEC vault costs "
                                             f"{total / 1e8:.4f} ZEC including the payout fee reserve")
         if "scan blocks" in raw or "not synced" in raw or "syncing" in raw:
+            await _drop_row()
             raise HTTPException(409, detail="Your wallet is still syncing with the chain. "
                                             "Give it a minute and try again")
-        raise HTTPException(502, detail="The escrow payment did not go through, so no vault was created. "
-                                        "Nothing left your wallet")
+        if any(k.lower() in raw for k in PRE_BUILD_ERRORS):
+            await _drop_row()
+            raise HTTPException(502, detail="The escrow payment did not go through, so no vault was created. "
+                                            "Nothing left your wallet")
+        # No txid, and no sign it stopped before sending: it may have gone out.
+        # The row stays, so the sweeper arms the vault if the transfer lands (or
+        # retires it unfunded), and nobody is told to pay a second time.
+        return {"vault": _vault_public(vaults[vid], wn), "funding_zec": total / 1e8,
+                "message": "The funding payment could not be confirmed yet. "
+                           "The vault arms by itself if it lands"}
 
     async with geo_lock:
         vaults[vid]["fund_txid"] = fund_txid
@@ -3382,10 +3496,10 @@ async def geovault_create(req: VaultCreateReq, session=Depends(get_session)):
 @app.get("/api/geovault/mine")
 async def geovault_mine(session=Depends(get_session)):
     wn = session["wallet_name"]
-    me = _claim_addr(session)
+    mine = _my_addrs(session)
     out = []
     for v in vaults.values():
-        gated_to_me = v.get("target_address") and me and v["target_address"] == me
+        gated_to_me = v.get("target_address") and v["target_address"] in mine
         if v.get("creator_wn") == wn or v.get("claimed_wn") == wn or gated_to_me:
             out.append(_vault_public(v, wn))
     out.sort(key=lambda r: r.get("created", 0), reverse=True)
@@ -3398,10 +3512,11 @@ async def geovault_nearby(lat: float, lng: float, km: float = 50, session=Depend
     the cap, one request with a huge km would dump the exact coordinates of
     every open vault in the world, and drop locations are only anyone's
     business locally."""
-    if not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+    if not _finite(lat, lng, km) or not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
         raise HTTPException(400, detail="Those coordinates are not on Earth")
     km = max(0.1, min(float(km), 50.0))
     wn = session["wallet_name"]
+    throttle_geo(wn, "nearby", 60, 60)
     now = time.time()
     out = []
     for v in vaults.values():
@@ -3422,7 +3537,7 @@ async def geovault_get(vault_id: str, session=Depends(get_session)):
         raise HTTPException(404, detail="No vault with that id")
     # A gated vault's coordinates are nobody's business but the two wallets in it,
     # even for someone who guessed or was handed the id.
-    if (v.get("target_address") and v["target_address"] != _claim_addr(session)
+    if (v.get("target_address") and v["target_address"] not in _my_addrs(session)
             and v.get("creator_wn") != session["wallet_name"]):
         raise HTTPException(404, detail="No vault with that id")
     return {"vault": _vault_public(v, session["wallet_name"])}
@@ -3432,9 +3547,14 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
     """Every rule that matters is checked here, under the lock, before a single
     zatoshi moves. The client's job is only to report where it thinks it is."""
     wn = session["wallet_name"]
+    throttle_geo(wn, "claim", 20, 600)
+    if (not _finite(req.lat, req.lng, req.accuracy) or not (-90 <= req.lat <= 90)
+            or not (-180 <= req.lng <= 180) or req.accuracy < 0):
+        raise HTTPException(400, detail="Your location did not come through. Try again")
     to_addr = _claim_addr(session)
     if not to_addr:
         raise HTTPException(400, detail="Your wallet has no shielded address to pay out to")
+    mine = _my_addrs(session)
     now = time.time()
     async with geo_lock:
         v = vaults.get(vault_id)
@@ -3446,6 +3566,8 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
             raise HTTPException(409, detail="A claim is already going through")
         if v["status"] == "funding":
             raise HTTPException(409, detail="This vault is still being funded")
+        if v["status"] == "review":
+            raise HTTPException(409, detail="This vault is being checked. Try again later")
         if v["status"] != "armed":
             raise HTTPException(409, detail=f"This vault is {v['status']}")
         if now < v["opens_at"]:
@@ -3454,7 +3576,7 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
             raise HTTPException(403, detail="The window has closed")
         if v.get("creator_wn") == wn:
             raise HTTPException(403, detail="You cannot claim your own vault. Cancel it instead")
-        if v.get("target_address") and v["target_address"] != to_addr:
+        if v.get("target_address") and v["target_address"] not in mine:
             raise HTTPException(403, detail="This vault is addressed to a different wallet")
         acc = max(0.0, float(req.accuracy or 0))
         if acc > MAX_ACCURACY_M:
@@ -3476,9 +3598,10 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
     # Payout happens outside the lock: it talks to the chain and takes seconds.
     try:
         msg = dec_msg(v.get("message_enc", ""))
-        memo = f"ZAIM vault: {v.get('label', '')}".strip()
+        text = f"ZAIM vault: {v.get('label', '')}".strip()
         if msg:
-            memo = (memo + "\n\n" + msg)[:MEMO_MAX + 60]
+            text += "\n\n" + msg
+        memo = _vault_memo(text, vault_id)
         await ensure_escrow()
         await azec(ESCROW_WN, "sync", ["run"])
         outputs = [{"address": to_addr, "amount": v["zats"], "memo": memo}]
@@ -3492,7 +3615,9 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
         ambiguous = isinstance(e, HTTPException) and e.status_code in (502, 504)
         async with geo_lock:
             v["status"] = "review" if ambiguous else "armed"
-            if not ambiguous:
+            if ambiguous:
+                v["review_of"] = "claim"
+            else:
                 v["claimed_wn"] = ""
                 v["claimed_address"] = ""
             save_vaults()
@@ -3506,6 +3631,7 @@ async def geovault_claim(vault_id: str, req: VaultClaimReq, session=Depends(get_
         # know whether it landed. Park it rather than risk a second payout.
         async with geo_lock:
             v["status"] = "review"
+            v["review_of"] = "claim"
             save_vaults()
         print(f"[geovault] payout with no txid for {vault_id}: {str(result)[:300]}", flush=True)
         raise HTTPException(502, detail="The payout could not be confirmed. It is being checked, "
@@ -3533,6 +3659,7 @@ async def geovault_cancel(vault_id: str, session=Depends(get_session)):
         if v["status"] == "funding":
             raise HTTPException(409, detail="Wait for funding to land, then cancel")
         v["status"] = "refunding"
+        v["refund_final"] = "cancelled"
         save_vaults()
     ok = await _refund_vault(v, "cancelled")
     if not ok:
@@ -3548,8 +3675,10 @@ async def _refund_vault(v, final_status):
     try:
         await ensure_escrow()
         await azec(ESCROW_WN, "sync", ["run"])
-        outputs = [{"address": v["creator_address"], "amount": v["zats"],
-                    "memo": f"ZAIM vault returned: {v.get('label', '')}".strip()[:MEMO_MAX]}]
+        # a creator address saved as Sapling can take no new money since NU8
+        to = _payable(v["creator_address"], v.get("creator_ua", "")) or v["creator_address"]
+        outputs = [{"address": to, "amount": v["zats"],
+                    "memo": _vault_memo(f"ZAIM vault returned: {v.get('label', '')}".strip(), v["id"])}]
         result = await azec(ESCROW_WN, "quicksend", [json.dumps(outputs)])
         await azec(ESCROW_WN, "save")
         txid = _extract_txid(result)
@@ -3558,6 +3687,7 @@ async def _refund_vault(v, final_status):
             # retry loop on an unconfirmable send is how escrow pays twice.
             async with geo_lock:
                 v["status"] = "review"
+                v["review_of"] = "refund"
                 save_vaults()
             print(f"[geovault] refund with no txid for {v['id']}: {str(result)[:300]}", flush=True)
             return False
@@ -3572,62 +3702,126 @@ async def _refund_vault(v, final_status):
         ambiguous = isinstance(e, HTTPException) and e.status_code in (502, 504)
         async with geo_lock:
             v["status"] = "review" if ambiguous else "armed"
+            if ambiguous:
+                v["review_of"] = "refund"
             save_vaults()
         print(f"[geovault] refund failed for {v['id']} (ambiguous={ambiguous}): {e}", flush=True)
         return False
 
-def _funding_landed(parsed, vid, need_zats):
-    """True only if a single escrow transfer carries BOTH the vault's memo tag
-    and at least the full funded amount. Matching the tag alone would let a
-    dust transaction with a copied memo arm a vault escrow never received."""
-    tag = f"zaim-vault:{vid}"
+def _memo_lines(t):
+    memos = t.get("memos") if isinstance(t.get("memos"), list) else []
+    if t.get("memo"):
+        memos = memos + [t.get("memo")]
+    return [str(m) for m in memos]
+
+def _funding_landed(parsed, v, used):
+    """The txid of the escrow transfer that funds this vault, or "". It has to
+    be received by escrow, confirmed, carry exactly this vault's tag as its
+    memo and at least the funded amount, be the vault's own funding txid when
+    one was recorded, and not already count for another vault. Matching the
+    tag alone would let dust with a copied memo arm a vault, or one transfer
+    arm two."""
+    tag = f"zaim-vault:{v['id']}"
+    need = v.get("funded_zats", v["zats"])
     for t in parsed:
         if not isinstance(t, dict):
             continue
-        memos = t.get("memos") if isinstance(t.get("memos"), list) else []
-        blob = " ".join(str(m) for m in memos) + " " + str(t.get("memo", ""))
-        if tag not in blob:
+        if str(t.get("kind", "")).lower() != "received" or str(t.get("status", "")).lower() != "confirmed":
+            continue
+        if not any(m.strip() == tag for m in _memo_lines(t)):
+            continue
+        txid = str(t.get("txid", "") or "")
+        if not txid or txid in used or (v.get("fund_txid") and txid != v["fund_txid"]):
             continue
         try:
             val = int(t.get("value", 0))
         except (TypeError, ValueError):
             val = 0
-        if val >= need_zats:
-            return True
-        print(f"[geovault] tagged transfer for {vid} carries {val} < {need_zats} zats; ignoring", flush=True)
-    return False
+        if val < need:
+            print(f"[geovault] tagged transfer for {v['id']} carries {val} < {need} zats; ignoring", flush=True)
+            continue
+        return txid
+    return ""
+
+def _paid_out(parsed, v):
+    """The txid of a confirmed escrow send whose memo ends with this vault's
+    marker: proof that the payout or refund waiting in review went out."""
+    mark = _vault_marker(v["id"])
+    for t in parsed:
+        if not isinstance(t, dict) or str(t.get("kind", "")).lower() == "received":
+            continue
+        if str(t.get("status", "")).lower() != "confirmed":
+            continue
+        if any(m.rstrip().split("\n")[-1].strip() == mark for m in _memo_lines(t)):
+            return str(t.get("txid", "") or "")
+    return ""
+
+def _settle_review(v, txid):
+    """The payout or refund in review went out: finish the vault."""
+    if v.get("review_of") == "refund":
+        v["status"] = v.get("refund_final") or ("expired" if time.time() > v["closes_at"] else "cancelled")
+        v["refund_txid"] = txid
+        v["refunded_at"] = time.time()
+    else:
+        v["status"] = "claimed"
+        v["claim_txid"] = txid
+        v["claimed_at"] = time.time()
+    v.pop("review_of", None)
 
 async def reconcile_vaults():
-    """Arm funded vaults, refund expired ones. Funding is confirmed by finding
-    the tagged, full-value transfer in the escrow wallet's own list, so a vault
+    """Arm funded vaults, settle reviewed ones, refund expired ones. Funding
+    and payouts are confirmed only by the escrow wallet's own list, so a vault
     never arms on the strength of a send we merely attempted."""
-    pending = [v for v in vaults.values() if v["status"] == "funding"]
-    expired = [v for v in vaults.values()
-               if v["status"] == "armed" and time.time() > v["closes_at"]]
-    if not pending and not expired:
+    if reconcile_lock.locked():
         return
-    parsed = []
-    if pending:
+    async with reconcile_lock:
+        await _reconcile()
+
+async def _reconcile():
+    now = time.time()
+    pending = [v for v in vaults.values() if v["status"] == "funding"
+               or (v["status"] == "unfunded" and now - v.get("created", 0) < FUNDING_LATE_SEC)]
+    review = [v for v in vaults.values() if v["status"] == "review"]
+    expired = [v for v in vaults.values() if v["status"] == "armed" and now > v["closes_at"]]
+    if not pending and not review and not expired:
+        return
+    if pending or review:
+        parsed, scanned = [], False
         try:
             await ensure_escrow()
             await azec(ESCROW_WN, "sync", ["run"])
             txs = await azec(ESCROW_WN, "value_transfers")
             parsed = txs if isinstance(txs, list) else parse_transactions(txs)
+            scanned = True
         except Exception as e:
             print(f"[geovault] escrow scan failed: {e}", flush=True)
-        async with geo_lock:
-            for v in pending:
-                if _funding_landed(parsed, v["id"], v.get("funded_zats", v["zats"])):
-                    v["status"] = "armed"
-                    v["armed_at"] = time.time()
-                elif time.time() - v.get("created", 0) > FUNDING_GRACE_SEC:
-                    v["status"] = "unfunded"
-            save_vaults()
+        # A scan that failed proves nothing: no vault is given up on because of one.
+        if scanned:
+            async with geo_lock:
+                used = {x["funded_by"] for x in vaults.values() if x.get("funded_by")}
+                for v in pending:
+                    if v["status"] not in ("funding", "unfunded"):
+                        continue   # it changed while the scan ran
+                    txid = _funding_landed(parsed, v, used)
+                    if txid:
+                        v["status"] = "armed"
+                        v["armed_at"] = time.time()
+                        v["funded_by"] = txid
+                        used.add(txid)
+                    elif v["status"] == "funding" and time.time() - v.get("created", 0) > FUNDING_GRACE_SEC:
+                        v["status"] = "unfunded"
+                for v in review:
+                    if v["status"] == "review":
+                        txid = _paid_out(parsed, v)
+                        if txid:
+                            _settle_review(v, txid)
+                save_vaults()
     for v in expired:
         async with geo_lock:
             if v["status"] != "armed":
                 continue
             v["status"] = "refunding"
+            v["refund_final"] = "expired"
             save_vaults()
         await _refund_vault(v, "expired")
 
@@ -3667,8 +3861,35 @@ async def admin_geovaults(admin=Depends(get_admin)):
             "fund_txid": v.get("fund_txid", ""), "claim_txid": v.get("claim_txid", ""),
             "refund_txid": v.get("refund_txid", ""), "attempts": len(v.get("attempts", [])),
             "has_message": bool(v.get("message_enc")), "gated": bool(v.get("target_address")),
+            "review_of": v.get("review_of", ""), "funded_by": v.get("funded_by", ""),
         })
     return {"geovaults": out}
+
+class VaultResolveReq(BaseModel):
+    paid: bool
+    txid: str = ""
+
+@app.post("/api/admin/geovaults/{vault_id}/resolve")
+async def admin_resolve_vault(vault_id: str, req: VaultResolveReq, admin=Depends(get_admin)):
+    """A person settles a vault in review after checking the escrow wallet:
+    paid (the payout or refund went out) or not paid (it did not, so the vault
+    goes back on the shelf, where cancel or the expiry sweep can try again)."""
+    async with geo_lock:
+        v = vaults.get(vault_id)
+        if not v:
+            raise HTTPException(404, detail="No vault with that id")
+        if v["status"] != "review":
+            raise HTTPException(409, detail=f"This vault is {v['status']}, not in review")
+        if req.paid:
+            _settle_review(v, (req.txid or "").strip())
+        else:
+            if v.get("review_of") != "refund":
+                v["claimed_wn"] = ""
+                v["claimed_address"] = ""
+            v["status"] = "armed"
+            v.pop("review_of", None)
+        save_vaults()
+    return {"ok": True, "status": v["status"]}
 
 @app.get("/api/admin/stats")
 async def admin_stats(admin=Depends(get_admin)):
