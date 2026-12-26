@@ -1,0 +1,29 @@
+# ZAIM watch, outside leg. Speaks only when both ZAIM servers go quiet (a
+# DigitalOcean account or region problem), or when the relay server is quiet
+# and the public site fails. The servers watch each other the rest of the time.
+# What it runs lives in ops/watch on the ironwood-v6 branch; see its README.
+name: watch
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: watch
+  cancel-in-progress: false
+jobs:
+  outside:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the watcher (no token, no third party actions)
+        run: |
+          git clone --quiet --depth 1 --branch ironwood-v6 --filter=blob:none --sparse \
+            https://github.com/temet-crypto/zaim.git zaim
+          git -C zaim sparse-checkout set ops/watch
+      - name: One outside pass
+        env:
+          WATCH_ALERT_TOPIC: ${{ secrets.WATCH_ALERT_TOPIC }}
+          WATCH_BEAT_TOPIC: ${{ secrets.WATCH_BEAT_TOPIC }}
+          WATCH_BEAT_KEY: ${{ secrets.WATCH_BEAT_KEY }}
+        run: python3 zaim/ops/watch/watch.py --role outside --env ""
