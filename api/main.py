@@ -3776,16 +3776,17 @@ def _funding_landed(parsed, v, used):
         return txid
     return ""
 
+def _marker_sends(parsed, vid):
+    """Escrow sends, in any state, whose memo ends with this vault's marker."""
+    mark = _vault_marker(vid)
+    return [t for t in parsed if isinstance(t, dict) and str(t.get("kind", "")).lower() != "received"
+            and any(m.rstrip().split("\n")[-1].strip() == mark for m in _memo_lines(t))]
+
 def _paid_out(parsed, v):
-    """The txid of a confirmed escrow send whose memo ends with this vault's
-    marker: proof that the payout or refund waiting in review went out."""
-    mark = _vault_marker(v["id"])
-    for t in parsed:
-        if not isinstance(t, dict) or str(t.get("kind", "")).lower() == "received":
-            continue
-        if str(t.get("status", "")).lower() != "confirmed":
-            continue
-        if any(m.rstrip().split("\n")[-1].strip() == mark for m in _memo_lines(t)):
+    """The txid of a confirmed escrow send naming this vault: proof that the
+    payout or refund waiting in review went out."""
+    for t in _marker_sends(parsed, v["id"]):
+        if str(t.get("status", "")).lower() == "confirmed":
             return str(t.get("txid", "") or "")
     return ""
 
@@ -3909,6 +3910,23 @@ async def admin_resolve_vault(vault_id: str, req: VaultResolveReq, admin=Depends
     """A person settles a vault in review after checking the escrow wallet:
     paid (the payout or refund went out) or not paid (it did not, so the vault
     goes back on the shelf, where cancel or the expiry sweep can try again)."""
+    if not req.paid:
+        # Before a vault goes back on the shelf, look for its send in the escrow
+        # wallet in every state: one still waiting in the mempool can yet
+        # confirm, and putting the vault back then would pay twice.
+        try:
+            await ensure_escrow()
+            await azec(ESCROW_WN, "sync", ["run"])
+            txs = await azec(ESCROW_WN, "value_transfers")
+            parsed = txs if isinstance(txs, list) else parse_transactions(txs)
+        except Exception as e:
+            print(f"[geovault] resolve {vault_id}: escrow scan failed: {e}", flush=True)
+            raise HTTPException(503, detail="Could not read the escrow wallet, so nothing changed. Try again")
+        live = [t for t in _marker_sends(parsed, vault_id) if str(t.get("status", "")).lower() != "failed"]
+        if live:
+            t = live[0]
+            raise HTTPException(409, detail=f"The escrow wallet shows this vault's send ({t.get('status', '')}, "
+                                            f"{t.get('txid', '')}). Settle it as paid, or wait until it fails")
     async with geo_lock:
         v = vaults.get(vault_id)
         if not v:

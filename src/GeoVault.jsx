@@ -363,8 +363,8 @@ function UnlockScreen({ vault, now, onBack, onChanged }) {
   // that said SOON would never start looking for you, and a closed one would
   // still offer OPEN.
   useEffect(() => {
-    if (state === "active" && phase === "pending") setPhase("scanning");
-    if (state === "expired" && phase !== "unlocked" && phase !== "expired") setPhase("expired");
+    setPhase(p => state === "active" && p === "pending" ? "scanning"
+      : state === "expired" && p !== "unlocked" && p !== "expired" ? "expired" : p);
   }, [state]);
   useEffect(() => {
     if (phase !== "scanning" || state !== "active") return;

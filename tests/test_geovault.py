@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 # Never a WALLET_DIR from the shell: these tests write the vault ledger and
 # wallet files, and the fixture below moves each test into its own folder.
-os.environ["WALLET_DIR"] = tempfile.mkdtemp(prefix="zaim-geo-")
+os.environ["WALLET_DIR"] = os.environ.setdefault("ZAIM_TEST_WDIR", tempfile.mkdtemp(prefix="zaim-test-"))
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
@@ -249,20 +249,22 @@ class TestReview:
 
     def test_a_marker_quoted_inside_a_message_proves_nothing(self, monkeypatch):
         vault(status="review", review_of="claim")
-        sent = got(txid=TX2, kind="sent", memo="ZAIM vault: other\n\nsee #v1 too\n#v9")
+        sent = got(txid=TX2, kind="sent", value=50_000_000, memo="ZAIM vault: other\n\nsee #v1 too\n#v9")
         stub(monkeypatch, {"value_transfers": [sent]})
         run(m.reconcile_vaults())
         assert m.vaults["v1"]["status"] == "review"
 
     def test_without_proof_it_stays_for_a_person(self, monkeypatch):
         vault(status="review", review_of="claim")
-        stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status="mempool", memo="x\n#v1")]})
+        stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status="mempool", value=50_000_000,
+                                                   memo="ZAIM vault: Tokyo Drop\n#v1")]})
         run(m.reconcile_vaults())
         assert m.vaults["v1"]["status"] == "review"
 
-    def test_a_person_can_settle_it_either_way(self):
+    def test_a_person_can_settle_it_either_way(self, monkeypatch):
         vault("p", status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
         vault("n", status="review", review_of="claim", claimed_wn=ME, claimed_address=UA)
+        stub(monkeypatch, {"value_transfers": []})
         run(m.admin_resolve_vault("p", m.VaultResolveReq(paid=True, txid=TX), True))
         run(m.admin_resolve_vault("n", m.VaultResolveReq(paid=False), True))
         assert (m.vaults["p"]["status"], m.vaults["p"]["claim_txid"]) == ("claimed", TX)
@@ -420,3 +422,28 @@ class TestWaitWords:
         with pytest.raises(HTTPException) as e:
             claim(lat=36.0)
         assert e.value.detail == "Too many tries. Try again in 10 minutes"
+
+
+class TestNotPaidChecksFirst:
+    @pytest.mark.parametrize("status", ["mempool", "transmitted", "confirmed"])
+    def test_a_send_the_escrow_still_shows_keeps_it_from_going_back_on_the_shelf(self, monkeypatch, status):
+        vault(status="review", review_of="claim", claimed_wn=ME)
+        stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status=status, value=50_000_000,
+                                                   memo="ZAIM vault: Tokyo Drop\n#v1")]})
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert e.value.status_code == 409 and m.vaults["v1"]["status"] == "review"
+
+    def test_a_send_that_failed_does_not(self, monkeypatch):
+        vault(status="review", review_of="claim", claimed_wn=ME)
+        stub(monkeypatch, {"value_transfers": [got(txid=TX2, kind="sent", status="failed", value=50_000_000,
+                                                   memo="ZAIM vault: Tokyo Drop\n#v1")]})
+        run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert m.vaults["v1"]["status"] == "armed"
+
+    def test_an_escrow_it_cannot_read_changes_nothing(self, monkeypatch):
+        vault(status="review", review_of="claim", claimed_wn=ME)
+        stub(monkeypatch, {"value_transfers": RuntimeError("engine down")})
+        with pytest.raises(HTTPException) as e:
+            run(m.admin_resolve_vault("v1", m.VaultResolveReq(paid=False), True))
+        assert e.value.status_code == 503 and m.vaults["v1"]["status"] == "review"

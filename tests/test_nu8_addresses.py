@@ -10,7 +10,7 @@ import tempfile
 import pytest
 
 # Never a WALLET_DIR from the shell: these tests write and delete wallet files.
-os.environ["WALLET_DIR"] = tempfile.mkdtemp(prefix="zaim-nu8-")
+os.environ["WALLET_DIR"] = os.environ.setdefault("ZAIM_TEST_WDIR", tempfile.mkdtemp(prefix="zaim-test-"))
 os.environ.setdefault("ZCASH_CHAIN", "mainnet")
 
 import api.main as m  # noqa: E402
