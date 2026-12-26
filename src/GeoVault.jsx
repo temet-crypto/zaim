@@ -144,7 +144,7 @@ function VaultCard({ vault, now, onClick, onCancel, busy }) {
             <div style={{ height: "100%", width: `${pct}%`, background: fill }} />
           </div>
         )}
-        <div className="mp-note" style={{ color: st === "review" || st === "unfunded" ? T.red : T.black }}>{line}</div>
+        <div className={st === "review" || st === "unfunded" ? "mp-err" : "mp-note"}>{line}</div>
       </Body>
       {onCancel && vault.mine && st === "armed" && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "0 16px", minHeight: 48, borderTop: `2px solid ${T.black}`, background: T.off }}>

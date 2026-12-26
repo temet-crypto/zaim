@@ -270,7 +270,7 @@ function AuthScreen({ onAuth }) {
       </div>
       <SeedWords phrase={seed} />
       <div className="mp-band mp-band-w" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-        <span className="mp-note" style={{ color: T.signout }}>Whoever has these words has the wallet</span>
+        <span className="mp-err">Whoever has these words has the wallet</span>
         <CopyLink text={seed} />
       </div>
       <div style={{ padding: 16 }}><button className="mp-btn" onClick={onAuth}>ALL SAVED</button></div>
@@ -520,7 +520,7 @@ function HomeScreen({ onNav }) {
             <div style={{ height: 12, width: "34%", background: T.faint, marginTop: 14 }} />
           </div>
         )}
-        {known && balDown && <div className="mp-note" style={{ marginTop: 10, color: T.red }}>Could not refresh. Showing the last balance we read</div>}
+        {known && balDown && <div className="mp-err" style={{ marginTop: 10 }}>Could not refresh. Showing the last balance we read</div>}
         {known && balance.syncing != null && (
           <div style={{ marginTop: 14 }}>
             <Bar pct={balance.syncing} color={T.blue} />
@@ -982,7 +982,7 @@ function MessengerScreen({ onNav }) {
             </>
           ) : (
             <>
-              <span className="mp-note" style={{ color: chain ? T.black : T.red }}>{chain ? `Contacts backed up ${dayLabel(new Date(chain * 1000))}` : "Contacts live on this device only"}</span>
+              <span className="mp-note">{chain ? `Contacts backed up ${dayLabel(new Date(chain * 1000))}` : "Contacts live on this device only"}</span>
               <button className="mp-link" onClick={() => setAsking(true)} disabled={syncing}>{syncing ? "Saving…" : "Back up"}</button>
             </>
           )}
@@ -1156,9 +1156,11 @@ function SettingsScreen({ onLogout, onAdmin }) {
       </div>
       {showSeed && <SeedWords phrase={seedText} />}
 
-      <Info label="Zcash Server">
-        ZAIM reads the Zcash chain through this server. It never talks to your phone or computer, so it does not know who you are. It can see what ZAIM looks up, so pick one you trust.
-      </Info>
+      {(servers?.servers || []).length > 0 && (
+        <Info label="Zcash Server">
+          ZAIM reads the Zcash chain through this server. It never talks to your phone or computer, so it does not know who you are. It can see what ZAIM looks up, so pick one you trust.
+        </Info>
+      )}
       {(servers?.servers || []).map(s => {
         const on = s.url === mine;
         return (

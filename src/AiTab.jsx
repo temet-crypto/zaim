@@ -215,22 +215,26 @@ export default function AiTab({ aiReady, storeKey }) {
       }
     } catch (e) {
       const said = e.message || "";
-      // Once the question's key is saved the send has been tried. From there,
-      // an answer of "maybe", a timeout, or no answer at all (the request can
-      // have reached the server anyway) all mean the same thing: it may have
-      // been sent and paid for. Calling that a failure invites a second,
-      // paid, ask. It is shown as unsure and keeps its request id, so if the
-      // question did go out, its answer still lands in this bubble.
+      // Once the question's key is saved the send has been tried, and from
+      // there the only thing that proves nothing was sent is the server
+      // saying no outright: a 4xx it answers before building anything (not
+      // enough balance, still catching up, a bad request). Everything else is
+      // "maybe": a timeout, a 5xx after a broadcast, an answer that could not
+      // be read, no answer at all. Maybe is shown as maybe, and the bubble
+      // keeps its request id, so if the question did go out its answer still
+      // lands here. Calling it a failure would invite a second, paid, ask.
       const tried = !!sentReqId;
-      if (tried && /may still go through|took too long|could not reach|not answering/i.test(said)) {
+      const refused = [400, 403, 409, 413, 422].includes(e.status);
+      if (tried && !refused) {
         mine.status = "confirmed";
         set({ status: "unsure", reqId: sentReqId, text: "This may have sent. If it did, the answer shows up here. Wait before asking it again." });
       } else {
         mine.status = "failed";
-        // Only words written for people reach the bubble: what this screen or
-        // the fetch layer said. Anything else (a sealing or packing error) is
-        // ours to log, not theirs to read.
-        const ours = /balance too low|catching up|not answering|took too long|could not reach|try again|sealed/i.test(said);
+        // Before the send, or refused by the server: nothing was charged.
+        // Only words written for people reach the bubble (this screen's own,
+        // or the server's refusal); a sealing or packing error is ours to
+        // log, not theirs to read.
+        const ours = refused || /balance too low/i.test(said);
         set({ status: "failed", text: ours ? said : "That did not send. Nothing was charged" });
       }
     }
@@ -321,7 +325,7 @@ export default function AiTab({ aiReady, storeKey }) {
       {/* balance strip */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 16px", borderBottom: `2px solid ${T.black}`, background: T.white }}>
         <div>
-          <div className="mp-lbl-sm" style={{ color: low ? T.red : T.black }}>{low ? "AI balance, too low" : "AI balance"}</div>
+          <div className="mp-lbl-sm">{low ? "AI balance, too low" : "AI balance"}</div>
           {balance != null
             ? <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 22, marginTop: 2, color: low ? T.red : T.black }}>{(spendable / 1e8).toFixed(5)} <span style={{ fontSize: 13 }}>ZEC</span></div>
             // Not read yet, or the read failed: no number, never a zero.

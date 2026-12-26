@@ -325,7 +325,7 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
                 <div style={{ width: 64, height: 40, display: "flex", alignItems: "center", justifyContent: "center", background: buy ? T.teal : T.red, color: buy ? T.black : T.white, fontFamily: F.display, fontWeight: 800, fontSize: 13, flexShrink: 0 }}>{buy ? "BUY" : "SELL"}</div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontFamily: F.body, fontWeight: 600, fontSize: 15, overflowWrap: "anywhere" }}>{(s.quote || {}).amount_in} {buy ? s.asset : "ZEC"} for {(s.quote || {}).amount_out} {buy ? "ZEC" : s.asset}</div>
-                  <div className="mp-lbl-sm" style={{ marginTop: 3, color: st.bad ? T.red : T.black }}>{st.text}</div>
+                  <div className={st.bad ? "mp-err" : "mp-lbl-sm"} style={{ marginTop: 3, fontSize: 10, letterSpacing: 1.5 }}>{st.text}</div>
                 </div>
                 <Chevron />
               </button>

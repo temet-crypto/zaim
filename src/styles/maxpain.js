@@ -106,7 +106,10 @@ body{background:var(--blue);font-family:var(--f-body);}
 .mp-link:disabled{opacity:.5;cursor:wait;}
 .mp-icon{background:none;border:none;cursor:pointer;width:44px;height:44px;margin:-10px -10px -10px 0;
   display:flex;align-items:center;justify-content:center;flex-shrink:0;}
-.mp-err{font-family:var(--f-mono);font-size:12px;line-height:1.5;color:var(--red);text-transform:uppercase;letter-spacing:.5px;}
+/* An error is black words behind a red square: the mark says "wrong", the
+   words stay easy to read on the page and on a pink band alike. */
+.mp-err{font-family:var(--f-mono);font-size:12px;line-height:1.5;color:var(--black);text-transform:uppercase;letter-spacing:.5px;}
+.mp-err::before{content:"";display:inline-block;width:9px;height:9px;background:var(--red);margin-right:8px;}
 .mp-note{font-family:var(--f-mono);font-size:11px;line-height:1.6;letter-spacing:.5px;text-transform:uppercase;}
 .mp-tabs{display:flex;border-bottom:2px solid var(--black);}
 .mp-tab{flex:1;min-height:48px;padding:0 4px;display:flex;align-items:center;justify-content:center;text-align:center;

@@ -27,8 +27,10 @@ async function handle(r) {
   // error: say what happened in plain words.
   let d = null;
   try { d = await r.json(); } catch (e) { d = null; }
-  if (!r.ok) throw new Error(plain(detailOf(d), r.status) || (r.status >= 500 ? DOWN : "That did not work. Try again."));
-  if (d === null) throw new Error(DOWN);
+  // The status rides on the error. A screen that has to tell "the server said
+  // no" from "nobody knows what happened" reads that, never the wording.
+  if (!r.ok) throw Object.assign(new Error(plain(detailOf(d), r.status) || (r.status >= 500 ? DOWN : "That did not work. Try again.")), { status: r.status });
+  if (d === null) throw Object.assign(new Error(DOWN), { status: r.status, unread: true });
   return d;
 }
 
