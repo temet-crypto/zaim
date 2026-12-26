@@ -110,7 +110,9 @@ export default function AiTab({ aiReady, storeKey }) {
   const spendable = balance?.shielded_balance ?? balance?.spendable_orchard_balance ?? balance?.orchard_balance ?? 0;
   const totalZats = quote?.total_zats ?? 0;
   const low = !mock && !!quote && balance != null && spendable < totalZats;
-  const blocked = !quote || quoteDown;   // no price, or one we could not refresh
+  // No price, a price we could not refresh, or (for a real question) a balance
+  // we have not read: nothing is sent on a number we do not have.
+  const blocked = !quote || quoteDown || (!mock && balance == null);
 
   // Reply poller. Runs off the PERSISTED pending list, not component state, so
   // an answer still lands after a refresh, a crash, or a tab reopened hours
@@ -211,7 +213,11 @@ export default function AiTab({ aiReady, storeKey }) {
       }
     } catch (e) {
       mine.status = "failed";
-      set({ status: "failed", text: e.message || "That did not send" });
+      // Only words written for people reach the bubble: what this screen or
+      // the fetch layer said. Anything else (a sealing or packing error) is
+      // ours to log, not theirs to read.
+      const ours = /balance too low|catching up|not answering|took too long|could not reach|try again|sealed/i.test(e.message || "");
+      set({ status: "failed", text: ours ? e.message : "That did not send. Try again in a minute" });
     }
     setBusy(false);
   }

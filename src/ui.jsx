@@ -93,6 +93,27 @@ export function Info({ label, children }) {
   );
 }
 
+// A field's label with its why behind an (i). The label stays a plain name;
+// the explanation is one tap away and takes no room until asked for.
+export function LabelTip({ label, children, right }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ marginBottom: 6 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="mp-lbl-sm">{label}</span>
+          <button type="button" onClick={(e) => { e.preventDefault(); setOpen(!open); }} aria-label={`About ${String(label).toLowerCase()}`} aria-expanded={open}
+            style={{ width: 44, height: 44, margin: "-14px -12px", background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <span style={{ width: 18, height: 18, border: `2px solid ${T.black}`, color: open ? T.white : T.black, background: open ? T.black : "transparent", fontFamily: F.mono, fontSize: 11, lineHeight: "14px", textAlign: "center" }}>i</span>
+          </button>
+        </span>
+        {right}
+      </div>
+      {open && <div style={{ fontFamily: F.body, fontSize: 14, lineHeight: 1.45, marginTop: 8 }}>{children}</div>}
+    </div>
+  );
+}
+
 // ── words and numbers ────────────────────────────────────────────────────────
 /** The start of a long line, cut at a letter count with a mark, so a preview
  *  never has to be clipped by the box around it. The whole text is one tap away. */

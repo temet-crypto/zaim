@@ -205,3 +205,16 @@ class TestRequestPartPayment:
         stub(monkeypatch, {"value_transfers": [
             {"kind": "received", "value": 1_000_000, "txid": "9" * 64, "datetime": now + 60, "recipient_address": "zs1fresh"}]})
         assert run(m.request_list(session()))["requests"][0]["paid"] is False
+
+
+class TestRequestTwoInOneTransaction:
+    def test_one_transaction_paying_two_request_addresses_settles_both(self, monkeypatch):
+        session()
+        now = time.time()
+        base = {"zats": 5_000_000, "zec": 0.05, "memo": "", "uri": "", "paid": False, "txid": "", "created": now - 60}
+        m._save_requests(WN, [dict(base, id="a", address="zs1first"), dict(base, id="b", address="zs1second")])
+        stub(monkeypatch, {"value_transfers": [
+            {"kind": "received", "value": 5_000_000, "txid": "7" * 64, "datetime": now, "recipient_address": "zs1first"},
+            {"kind": "received", "value": 5_000_000, "txid": "7" * 64, "datetime": now, "recipient_address": "zs1second"}]})
+        got = {r["id"]: r["paid"] for r in run(m.request_list(session()))["requests"]}
+        assert got == {"a": True, "b": True}

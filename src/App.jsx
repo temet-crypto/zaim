@@ -11,7 +11,7 @@ import Ironwood from "./Ironwood.jsx";
 import { deriveAiMnemonic, deriveStoreKey } from "./ai/derive.js";
 import { holdSeed, takeSeed, canSpend, forgetSeed } from "./ai/spendkey.js";
 import { QRCodeSVG } from "qrcode.react";
-import { Head, BackArrow, Chevron, Err, Toast, useToast, CopyLink, SeedWords, Info, short, preview, whenOf, dayLabel, looksLikeZcashAddress } from "./ui.jsx";
+import { Head, BackArrow, Chevron, Err, Toast, useToast, CopyLink, SeedWords, Info, LabelTip, short, preview, whenOf, dayLabel, looksLikeZcashAddress } from "./ui.jsx";
 
 // four geometric primitives for the bottom nav (icon always white)
 const Prim = {
@@ -93,7 +93,7 @@ function parseZcashUri(s) {
 // first sentence is the headline; the rest opens on a tap. The newest entry's
 // version is the version the app shows.
 const ZAIM_LOG = [
-  { d: "Dec 25 2026", v: "0.11.0", t: "Every screen used by hand, and what that found, fixed. The newest transactions now show first. A chat holds only that person's messages. A wallet that fails to load says so and no longer looks empty. A swap that may have sent cannot be sent twice. Less to read, bigger buttons, and a Receive screen with a code to scan." },
+  { d: "Dec 25 2026", v: "0.11.0", t: "We used every screen by hand and fixed what broke. The newest transactions now show first. A chat holds only that person's messages. A wallet that fails to load says so and no longer looks empty. A swap that may have sent cannot be sent twice. Less to read, bigger buttons, and a Receive screen with a code to scan." },
   { d: "Sep 16 2026", v: "0.10.0", t: "An AI tab, in preview. Ask a question and it is sealed on your device, sent from a separate AI account with its own seed, and answered inside a shielded memo only your browser can open. The relay and the AI provider read the question and never learn who asked. Our own server carries bytes it cannot read. Replies are padded to a fixed size and sent in batches with decoy traffic, so nothing on chain links a question to its answer." },
   { d: "Sep 15 2026", v: "0.9.4", t: "Security pass, and a Tor address. ZAIM now answers at a .onion, so you can reach it without your request crossing the open internet. Added a content security policy, a limit on sign in attempts, core dumps switched off, and a plain statement on the Features screen of exactly what our server can and cannot see. Also fixed a fault that had quietly served the site as a download instead of a page since August 21." },
   { d: "Aug 21 2026", v: "0.9.3", t: "New home. ZAIM moved to zaimwallet.com on a machine we run, with certificates that renew themselves. Sessions and wallets carried over untouched." },
@@ -528,7 +528,7 @@ function HomeScreen({ onNav }) {
           </div>
         )}
         {known && (bal.t >= SHIELD_FLOOR_ZATS
-          ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>{fmtZec(bal.t / 1e8)} ZEC came in transparent. Shielding soon</div>
+          ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>Some came in transparent. Shielding soon</div>
           : balance.swap_watch ? <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>Waiting for your swap to land</div> : null)}
         {known && bal.pending > 0 && <div className="mp-note" style={{ marginTop: 10, color: T.blue }}>{fmtZec(bal.pending / 1e8)} ZEC confirming</div>}
       </div>
@@ -750,7 +750,7 @@ function SendScreen({ onBack }) {
         </label>
         {askSeed && (
           <div style={{ border: `2px solid ${T.black}`, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="mp-lbl-sm">Seed phrase, to sign this payment</div>
+            <LabelTip label="Seed phrase">Your seed signs this payment and opens sending for ten minutes. Then the wallet is locked again.</LabelTip>
             <textarea className="mp-input" rows={3} value={seedForSend} onChange={e => setSeedForSend(e.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false}
               placeholder="Your 24 words" style={{ resize: "none", fontFamily: F.mono, fontSize: 13, lineHeight: 1.6 }} />
             <button className="mp-btn" disabled={loading} onClick={() => {
@@ -773,7 +773,12 @@ function RequestScreen({ onBack }) {
   const [loading, setLoading] = useState(false); const [error, setError] = useState("");
   const [current, setCurrent] = useState(null);   // the request being shown
   const [past, setPast] = useState([]);
-  const loadPast = useCallback(() => { API.listRequests().then(r => setPast(r.requests || [])).catch(() => { }); }, []);
+  const loadPast = useCallback(() => {
+    API.listRequests().then(r => setPast(prev => {
+      const wasPaid = new Map(prev.filter(x => x.paid).map(x => [x.id, x]));
+      return (r.requests || []).map(x => (!x.paid && wasPaid.has(x.id) ? wasPaid.get(x.id) : x));
+    })).catch(() => { });
+  }, []);
   useEffect(() => {
     loadPast();
     const t = setInterval(() => { if (!document.hidden) loadPast(); }, 30000);
@@ -821,10 +826,10 @@ function RequestScreen({ onBack }) {
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Amount, ZEC</div>
           <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setError(""); }} placeholder="0.0000" />
         </label>
-        <label>
-          <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Note they will see, optional</div>
-          <input className="mp-input" value={memo} onChange={e => setMemo(e.target.value)} maxLength={200} placeholder="What is this for" />
-        </label>
+        <div>
+          <LabelTip label="Note, optional">Whoever pays sees this note with the request.</LabelTip>
+          <input className="mp-input" value={memo} onChange={e => setMemo(e.target.value)} maxLength={200} placeholder="What is this for" aria-label="Note, optional" />
+        </div>
         <Err msg={error} />
         <button className="mp-btn" onClick={create} disabled={loading}>{loading ? "MAKING…" : "MAKE REQUEST"}</button>
       </div>

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { T, F } from "./styles/maxpain.js";
 import { apiGet, apiPost } from "./api.js";
-import { Head, Chevron, Err, CopyLink } from "./ui.jsx";
+import { Head, Chevron, Err, CopyLink, LabelTip } from "./ui.jsx";
 
 // ZAIM ⇄ the world — cross-chain swaps via NEAR Intents (1Click API).
 // BUY:  pick an asset, get a quote, send the asset to a one-time deposit
@@ -277,10 +277,10 @@ export default function ZaimSwap({ onBack, onAnyCoin }) {
           <input className="mp-input" type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); setError(""); }} placeholder="0.00" />
         </label>
         {mode === "buy" ? (
-          <label>
-            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Your {chain} address, for refunds</div>
-            <input className="mp-input" value={refundAddr} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => { setRefundAddr(e.target.value); setQuote(null); setError(""); }} placeholder="The wallet you pay from" />
-          </label>
+          <div>
+            <LabelTip label={`Your ${chain} address`}>If the swap cannot finish, your {asset} goes back to this address.</LabelTip>
+            <input className="mp-input" value={refundAddr} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => { setRefundAddr(e.target.value); setQuote(null); setError(""); }} placeholder="The wallet you pay from" aria-label={`Your ${chain} address`} />
+          </div>
         ) : (
           <label>
             <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>{chain} address to pay</div>

@@ -106,7 +106,9 @@ function VaultCard({ vault, now, onClick, onCancel, busy }) {
   const pct = windowPct(vault.timeStart, vault.timeEnd, now);
   const p = fmtCountdown(isActive ? msUntil(vault.timeEnd, now) : msUntil(vault.timeStart, now));
   const fill = isActive ? T.teal : isPending ? T.blue : T.black;
-  const dead = !!tag && st !== "funding";
+  // Only what is over fades. A vault that needs someone (checking, unfunded)
+  // or is still moving stays at full strength.
+  const dead = ["claimed", "expired", "cancelled"].includes(st);
   const openable = st === "armed" && !isExpired;
   const line =
     st === "funding" ? "Waiting for your payment to land"
@@ -280,7 +282,7 @@ function CreateVault({ onBack, onCreate }) {
         {step === 2 && <>
           <label><Lbl>ZEC inside</Lbl><input className="mp-input" inputMode="decimal" placeholder="0.0000" value={form.zec} onChange={e => up("zec", e.target.value)} /></label>
           <label>
-            <div style={{ display: "flex", justifyContent: "space-between" }}><Lbl>Note for the finder, optional</Lbl><span className="mp-lbl-sm" style={{ color: form.message.length > 380 ? T.red : T.black }}>{400 - form.message.length} left</span></div>
+            <div style={{ display: "flex", justifyContent: "space-between" }}><Lbl>Note, optional</Lbl><span className="mp-lbl-sm" style={{ color: form.message.length > 380 ? T.red : T.black }}>{400 - form.message.length} left</span></div>
             <textarea className="mp-input" style={{ resize: "none", height: 88, lineHeight: 1.5 }} placeholder="They read it when they open the vault" value={form.message} onChange={e => up("message", e.target.value)} />
           </label>
           {zec > 0 && (

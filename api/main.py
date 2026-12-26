@@ -1989,8 +1989,6 @@ async def request_list(session=Depends(get_session)):
                 kind = str(t.get("kind", "")).lower()
                 if "receiv" not in kind:
                     continue
-                if t.get("txid") and t.get("txid") in used:
-                    continue
                 t_addr = t.get("recipient_address") or t.get("address") or ""
                 try:
                     val = int(t.get("value", 0))
@@ -2006,7 +2004,11 @@ async def request_list(session=Depends(get_session)):
                 # A transfer with no time at all (an engine that does not print
                 # one) keeps the old behaviour rather than never being matched.
                 when = _tx_time(t)
+                # "used" guards this weak match only. A transfer to a request's
+                # own address is that request's, even when one transaction
+                # pays two requests through two outputs.
                 amt_hit = (not t_addr and val == r["zats"]
+                           and not (t.get("txid") and t.get("txid") in used)
                            and (when == 0 or when >= float(r.get("created", 0)) - REQUEST_CLOCK_SLACK))
                 if addr_hit or amt_hit:
                     r["paid"] = True

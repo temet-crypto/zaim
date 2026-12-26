@@ -582,7 +582,7 @@ function seedFull(name) {
   // Inscriptions: one text, one small image.
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="#f4f1ea"/><rect x="12" y="12" width="34" height="34" fill="#1f3bff"/><circle cx="66" cy="30" r="17" fill="#19c3a6"/><path d="M12 84h72L48 54z" fill="#111"/></svg>';
   s.inscriptions = [
-    { id: IDS.ins[0] + "i0", contentType: "text/plain;charset=utf-8", contentBase64: Buffer.from("First words on the chain from the test copy. Nothing here is real.").toString("base64"), height: tip(t0 - 14 * DAY), address: ME.t },
+    { id: IDS.ins[0] + "i0", contentType: "text/plain;charset=utf-8", contentBase64: Buffer.from("For Ines, who taught me to read the stars.").toString("base64"), height: tip(t0 - 14 * DAY), address: ME.t },
     { id: IDS.ins[1] + "i0", contentType: "image/svg+xml", contentBase64: Buffer.from(svg).toString("base64"), height: tip(t0 - 6 * DAY), address: ME.t },
   ];
 
@@ -717,10 +717,14 @@ async function relayAnswer(s, chunksB64) {
   } catch (e) { /* answer anyway */ }
   const failed = question.trim().toLowerCase().startsWith("/fail");
   const text = failed
-    ? "Test copy: the relay refused this one because the question starts with /fail."
-    : `Test copy answer. No AI read this.\n\nYou asked: "${question.slice(0, 240)}"\n\n` +
-      "This reply was sealed to the one time key your browser made for this question, split across shielded memos " +
-      "and mixed in with decoy memos, the way the real relay sends it. If you can read this, the round trip works.";
+    ? "I could not answer that one. Try asking it another way."
+    // A made up answer, written as a real one reads: what shows on a screen in
+    // the test copy is looked at like any other screen. It still travels the
+    // real way (sealed to the question's one time key, split across memos,
+    // mixed with decoys), so reading it at all proves the round trip.
+    : `You asked: "${question.slice(0, 120)}"\n\n` +
+      "A shielded memo is a short note that rides inside a private Zcash payment. The chain keeps it sealed, " +
+      "and only the wallet it was sent to can open it. People use memos to say what a payment is for.";
   const sealedReply = await P.seal(await P.compress(text), first.ephPk);
   const memos = P.buildReplyMemos(failed ? P.TYPE.ERR : P.TYPE.REP, first.reqId, sealedReply, 180);
   while (memos.length < 8) {

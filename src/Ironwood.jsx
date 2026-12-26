@@ -243,7 +243,7 @@ export default function Ironwood({ onBack }) {
       </div>
       {needsSeed && (
         <div className="mp-band mp-band-w">
-          <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>Seed phrase, to move it</div>
+          <div className="mp-lbl-sm" style={{ marginBottom: 6, color: T.blue }}>Seed phrase</div>
           <textarea className="mp-input" rows={3} value={seedIn} onChange={(e) => setSeedIn(e.target.value)}
             placeholder="Your 24 words" autoComplete="off" autoCapitalize="none" spellCheck={false} style={{ width: "100%", resize: "none" }} />
         </div>

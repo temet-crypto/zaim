@@ -175,11 +175,11 @@ export default function Inscriptions({ onBack, viewOnly }) {
           <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Words</div>
           <textarea className="mp-input" rows={3} value={text} disabled={!!file}
             onChange={changed((e) => setText(e.target.value))}
-            placeholder="A few words, a poem, a key" aria-label="Words" style={{ resize: "none", fontFamily: F.mono, fontSize: 13 }} />
+            placeholder="A few words, a poem" aria-label="Words" style={{ resize: "none", fontFamily: F.mono, fontSize: 13 }} />
         </div>
         <div>
           <label className="mp-btn ghost" style={{ display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-            {file ? "ANOTHER FILE" : "OR A FILE"}
+            {file ? "CHANGE FILE" : "ADD FILE"}
             <input type="file" onChange={changed((e) => setFile(e.target.files?.[0] ?? null))}
               style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} />
           </label>
@@ -207,7 +207,7 @@ export default function Inscriptions({ onBack, viewOnly }) {
 
         {quote && viewOnly && (
           <div>
-            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Seed phrase, to pay</div>
+            <div className="mp-lbl-sm" style={{ marginBottom: 6 }}>Seed phrase</div>
             <textarea className="mp-input" rows={3} value={seed} onChange={(e) => setSeed(e.target.value)}
               placeholder="Your 24 words" style={{ resize: "none", fontFamily: F.mono, fontSize: 13 }} />
           </div>
