@@ -267,3 +267,19 @@ class TestRequestAmountMatchNeedsProof:
         now = time.time(); self._open(now)
         stub(monkeypatch, {"value_transfers": [{"kind": "received", "value": 7_000_000, "datetime": now + 30}]})
         assert run(m.request_list(session()))["requests"][0]["paid"] is False
+
+
+def test_a_made_up_forwarded_header_does_not_skip_the_sign_in_limit():
+    """nginx appends the real address to whatever X-Forwarded-For a visitor
+    sends, so its first entry is the visitor's choice. The limit counts by
+    X-Real-IP, which nginx sets itself."""
+    from types import SimpleNamespace
+    m.signin_hits.clear()
+    for attempt in range(m.SIGNIN_MAX_PER_IP):
+        m.throttle_signin(SimpleNamespace(client=None, headers={
+            "X-Real-IP": "198.51.100.7", "X-Forwarded-For": f"203.0.113.{attempt}, 198.51.100.7"}))
+    with pytest.raises(HTTPException) as refused:
+        m.throttle_signin(SimpleNamespace(client=None, headers={
+            "X-Real-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.250, 198.51.100.7"}))
+    assert refused.value.status_code == 429
+    m.signin_hits.clear()

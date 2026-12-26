@@ -63,10 +63,11 @@ MAX_CONCURRENT_RESTORES = int(os.getenv("ZAIM_MAX_RESTORES", "2"))
 signin_hits = {}   # ip -> [timestamps], trimmed to the window on each touch
 
 def client_ip(request):
-    """nginx sets both of these; fall back to the socket for direct hits."""
-    xff = request.headers.get("X-Forwarded-For", "")
-    if xff:
-        return xff.split(",")[0].strip()
+    """The visitor's address as nginx saw it. X-Real-IP is nginx's own
+    $remote_addr, set fresh on every request. X-Forwarded-For can arrive filled
+    in by the visitor, and trusting its first entry let anyone skip the sign in
+    limit with a made up header. Nothing publishes port 8000, so the socket
+    fallback only ever sees nginx or a test."""
     return request.headers.get("X-Real-IP") or (request.client.host if request.client else "?")
 
 def throttle_signin(request):
