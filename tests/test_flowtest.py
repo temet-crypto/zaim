@@ -70,3 +70,30 @@ def test_a_scan_that_never_finishes_fails(monkeypatch):
     fake_balances(monkeypatch, [(10.0, FUNDED)])
     with pytest.raises(flow.FlowFailed, match="still scanning"):
         flow.synced("t", "scan")
+
+
+def test_it_never_starts_off_testnet(monkeypatch):
+    def no_docker(*args, **kwargs):
+        raise AssertionError("docker ran for a mainnet server")
+    monkeypatch.setattr(flow, "docker", no_docker)
+    monkeypatch.setattr(flow, "SERVER", "https://zec.rocks:443")
+    with pytest.raises(flow.FlowFailed, match="testnet only"):
+        flow.start_api()
+
+
+def test_cleanup_takes_only_the_new_wallets_files(tmp_path, monkeypatch):
+    seeds = {"f": {"seed": "alpha " * 24}, "g": {"seed": "bravo " * 24}}
+    fresh = flow.wallet_prefix("charlie " * 24)
+    test_f, test_g = flow.wallet_prefix(seeds["f"]["seed"]), flow.wallet_prefix(seeds["g"]["seed"])
+    monkeypatch.setattr(flow, "WALLETS", str(tmp_path))
+    before = {f"{test_f}.sealed", f"{test_g}.sealed"}
+    for name in before | {test_f, f"{fresh}.sealed", "new_tmp", "_sessions.json"}:
+        (tmp_path / name).write_text("")
+    assert flow.throwaway_entries(before, [fresh], seeds) == {f"{fresh}.sealed", "new_tmp"}
+    assert flow.throwaway_entries(before, [], seeds) == {"new_tmp"}
+
+
+def test_the_folder_name_matches_the_apis():
+    seed = "  Alpha " * 24
+    norm = " ".join(seed.strip().lower().split())
+    assert flow.wallet_prefix(seed) == "zw_" + flow.hashlib.sha256(("zaim-fp-v1:" + norm).encode()).hexdigest()[:16]

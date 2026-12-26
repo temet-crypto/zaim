@@ -5,9 +5,9 @@ Nightly from cron on the site server. It starts a private copy of the live API
 image on testnet (its own wallets folder, a port on localhost only, nothing on
 mainnet), then does what a person does:
 
-  1. create a wallet, sign out, and restore it from its seed
-  2. open the two test wallets that hold testnet coins
-  3. send coins with a memo from one to the other
+  1. open the two test wallets that hold testnet coins
+  2. create a wallet, sign out, and restore it from its seed
+  3. send coins with a memo from one test wallet to the other
   4. see them arrive, with the memo, in the other wallet's history and inbox
   5. on Sundays, send a message (the fixed shape, padded kind)
   6. sign out of everything
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -103,6 +104,8 @@ def must(step: str, status: int, reply: dict) -> dict:
 
 
 def start_api() -> None:
+    if "testnet" not in SERVER:
+        raise FlowFailed("start the test API (it runs on testnet only, never with real money)")
     rc, image = docker("inspect", "-f", "{{.Image}}", "zaim-api")
     if rc != 0:
         raise FlowFailed("find the live API image")
@@ -135,6 +138,20 @@ def wallet_entries() -> set[str]:
     """Wallet folders and sealed files only: the API's own _files stay."""
     names = os.listdir(WALLETS) if os.path.isdir(WALLETS) else []
     return {n for n in names if n.startswith(("zw_", "new_"))}
+
+
+def wallet_prefix(seed: str) -> str:
+    """The API's folder name for a seed's wallet: zw_ and its fingerprint."""
+    norm = " ".join(seed.strip().lower().split())
+    return "zw_" + hashlib.sha256(("zaim-fp-v1:" + norm).encode()).hexdigest()[:16]
+
+
+def throwaway_entries(before: set[str], made: list[str], seeds: dict) -> set[str]:
+    """What the run's new wallet left behind: files named for its own seed,
+    and half made new_ folders. Never anything of the two test wallets."""
+    keep = tuple(wallet_prefix(entry["seed"]) for entry in seeds.values())
+    return {n for n in wallet_entries() - before
+            if (n.startswith(tuple(made)) or n.startswith("new_")) and not n.startswith(keep)}
 
 
 def remove_entries(names: set[str]) -> None:
@@ -222,25 +239,8 @@ def in_inbox(token: str, text: str, senders: set[str], step: str) -> None:
         time.sleep(POLL)
 
 
-def run_flow(seeds: dict, now: dt.datetime) -> dict:
+def run_flow(seeds: dict, now: dt.datetime, before: set[str], made: list[str]) -> dict:
     facts: dict = {}
-    before = wallet_entries()
-    step = "create a wallet"
-    fresh = create_wallet(step)
-    step = "sign out of the new wallet"
-    must(step, *api("POST", "/api/wallet/logout", fresh["token"]))
-    made = wallet_entries() - before
-    remove_entries(made)               # so the next open restores it from the chain
-    step = "restore the new wallet from its seed"
-    reply = must(step, *api("POST", "/api/wallet/open",
-                            body={"seed_phrase": fresh["seed"], "birthday": fresh["birthday"]}))
-    if addresses_of(reply["token"], step)["ua"] != fresh["address"]:
-        raise FlowFailed(f"{step} (a different address came back)")
-    synced(reply["token"], step)
-    must(step, *api("POST", "/api/wallet/logout", reply["token"]))
-    remove_entries(wallet_entries() - before)
-    del fresh
-
     step = "open the test wallets"
     tokens, addresses, balances = {}, {}, {}
     for name in ("f", "g"):
@@ -249,8 +249,26 @@ def run_flow(seeds: dict, now: dt.datetime) -> dict:
     for name in ("f", "g"):
         balances[name] = confirmed_zats(synced(tokens[name], step))
     facts["test_coins"] = sum(balances.values())
-    facts["fund_address"] = addresses["f"]["ua"]   # where to send more test coins
     facts["low_funds"] = facts["test_coins"] < LOW_FUNDS_ZATS
+    facts["fund_address"] = addresses["f"]["ua"]   # where to send more test coins
+
+    # Made after the test wallets reported the tip, a new wallet starts near
+    # it, as on the live server. Made first, it would scan weeks of blocks.
+    step = "create a wallet"
+    fresh = create_wallet(step)
+    made.append(wallet_prefix(fresh["seed"]))
+    step = "sign out of the new wallet"
+    must(step, *api("POST", "/api/wallet/logout", fresh["token"]))
+    remove_entries(throwaway_entries(before, made, seeds))   # so the open restores it from the chain
+    step = "restore the new wallet from its seed"
+    reply = must(step, *api("POST", "/api/wallet/open",
+                            body={"seed_phrase": fresh["seed"], "birthday": fresh["birthday"]}))
+    if addresses_of(reply["token"], step)["ua"] != fresh["address"]:
+        raise FlowFailed(f"{step} (a different address came back)")
+    synced(reply["token"], step)
+    must(step, *api("POST", "/api/wallet/logout", reply["token"]))
+    del fresh
+
     sender = max(balances, key=balances.get)
     receiver = "g" if sender == "f" else "f"
     step = "send with a memo"
@@ -314,9 +332,10 @@ def main() -> int:
     result = {"ts": int(started), "ok": False, "step": "start the test API", "secs": 0}
     with open(RUNNING, "w") as f:
         f.write(str(int(started)))
+    before, made = wallet_entries(), []
     try:
         start_api()
-        result.update(run_flow(seeds, now))
+        result.update(run_flow(seeds, now, before, made))
         result.update(ok=True, step="done")
     except FlowFailed as e:
         result["step"] = str(e)
@@ -324,6 +343,7 @@ def main() -> int:
         result["step"] = f"the test itself crashed ({type(e).__name__})"
     finally:
         stop_api()
+        remove_entries(throwaway_entries(before, made, seeds))   # after the API stopped writing, pass or fail
         result["secs"] = round(time.time() - started)
         with open(RESULT + ".part", "w") as f:
             json.dump(result, f)

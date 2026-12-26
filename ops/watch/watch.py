@@ -81,6 +81,9 @@ UPGRADE_FAIL_DAYS = 14
 UPGRADE_REMIND_DAYS = (90, 60, 30, 14, 7, 3, 1)
 WEEKLY_DAY, WEEKLY_HOUR = 6, 16     # Sunday, 16:00 UTC
 NOTICE_KEEP = 400 * DAY
+OUTBOX_KEEP, OUTBOX_MAX = DAY, 30   # alerts ntfy did not take wait here for the next pass
+LATE_NOTE = 10 * MINUTE
+HEX64 = re.compile(r"[0-9a-f]{64}")
 LOG_MAX = 1_000_000
 CLOSED_PORTS = (8000, 9050, 9051, 2375, 2376, 5432, 6379, 3000, 8080)
 SAFE_SSH_METHODS = {"publickey"}
@@ -268,14 +271,15 @@ def read_beat(key: bytes, text: str, now: float) -> dict | None:
     learns the topic can post to it, but cannot fake a server being alive."""
     try:
         beat = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(beat, dict):
-        return None
-    sig = beat.pop("sig", "")
-    if set(beat) != {"v", "role", "ts", "ok"} or beat["v"] != 1 or not isinstance(beat["ts"], int):
-        return None
-    if not isinstance(sig, str) or not hmac.compare_digest(sig, sign(key, beat)):
+        if not isinstance(beat, dict):
+            return None
+        sig = beat.pop("sig", "")
+        if (set(beat) != {"v", "role", "ts", "ok"} or beat["v"] != 1 or beat["role"] not in ("site", "relay")
+                or type(beat["ts"]) is not int or type(beat["ok"]) is not bool):
+            return None
+        if not isinstance(sig, str) or not HEX64.fullmatch(sig) or not hmac.compare_digest(sig, sign(key, beat)):
+            return None
+    except (TypeError, ValueError):     # anything at all on the topic: drop it, never stop the pass
         return None
     if beat["ts"] > now + 5 * MINUTE:
         return None
@@ -318,7 +322,7 @@ def judge(results: list[Result], state: dict, now: float) -> list[tuple[str, str
         c = checks.setdefault(r.key, {"bad": 0, "alerted": "", "last_alert": 0, "since": 0})
         if r.level == "ok":
             if c["alerted"]:
-                alerts.append(("ZAIM fixed", r.fixed or "That is fixed.", "default", "white_check_mark"))
+                alerts.append(("ZAIM Fixed", r.fixed or "That is fixed.", "default", ""))
             checks[r.key] = {"bad": 0, "alerted": "", "last_alert": 0, "since": 0, "fixed": r.fixed}
             continue
         if not c["bad"]:
@@ -333,8 +337,8 @@ def judge(results: list[Result], state: dict, now: float) -> list[tuple[str, str
             again = bool(c["alerted"]) and not worse
             hours = round((now - c["since"]) / HOUR)
             message = (f"Still, after {hours} hours: {r.text}" if again and hours else r.text)
-            priority, tags = ("high", "rotating_light") if r.level == "fail" else ("default", "warning")
-            alerts.append(("ZAIM", message, priority, tags))
+            title, priority = ("ZAIM Problem", "high") if r.level == "fail" else ("ZAIM Warning", "default")
+            alerts.append((title, message, priority, ""))
             c["alerted"], c["last_alert"] = r.level, now
     return alerts
 
@@ -345,7 +349,7 @@ def notice(state: dict, key: str, text: str, now: float) -> list[tuple[str, str,
     if key in seen:
         return []
     seen[key] = now
-    return [("ZAIM notice", text, "default", "information_source")]
+    return [("ZAIM Notice", text, "default", "")]
 
 
 def due(state: dict, name: str, every: float, now: float) -> bool:
@@ -366,6 +370,11 @@ def docker(*args: str, timeout: int = 60) -> tuple[int, str]:
     return p.returncode, p.stdout if p.returncode == 0 else p.stderr
 
 
+def first_up(text: str) -> str:
+    """Capital first letter only: "the wallet API" becomes "The wallet API"."""
+    return text[:1].upper() + text[1:]
+
+
 def containers(names: tuple[str, ...], state: dict, now: float) -> tuple[list[Result], list]:
     results, alerts = [], []
     restarts = state.setdefault("restarts", {})
@@ -374,14 +383,14 @@ def containers(names: tuple[str, ...], state: dict, now: float) -> tuple[list[Re
         rc, out = docker("inspect", "-f", "{{.State.Status}}|{{.RestartCount}}", name)
         status, _, count = out.strip().partition("|") if rc == 0 else ("missing", "", "0")
         if status != "running":
-            results.append(Result(f"box.{name}", "fail", f"{what.capitalize()} is not running ({status}).",
-                                  f"{what.capitalize()} runs again."))
+            results.append(Result(f"box.{name}", "fail", f"{first_up(what)} is not running ({status}).",
+                                  f"{first_up(what)} runs again."))
             continue
-        results.append(ok(f"box.{name}", f"{what.capitalize()} runs again."))
+        results.append(ok(f"box.{name}", f"{first_up(what)} runs again."))
         count = int(count) if count.isdigit() else 0
         if count > restarts.get(name, count):
             alerts += notice(state, f"restart.{name}.{count}.{int(now)}",
-                             f"{what.capitalize()} crashed and restarted by itself.", now)
+                             f"{first_up(what)} crashed and restarted by itself.", now)
         restarts[name] = count
     return results, alerts
 
@@ -731,6 +740,12 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
             sources.append(parse(body.decode("utf-8", "replace")))
     if not sources:
         return [], []
+    if not tip:
+        # The explorer is down: the last height it gave, moved on by the clock,
+        # is close enough to count days. Without any height, no all clear.
+        cached = state.get("tip", {})
+        if cached.get("height"):
+            tip = int(cached["height"] + (now - cached.get("at", now)) / block_secs)
     results, alerts = [], []
     soonest = None
     for nets in sources:
@@ -753,6 +768,11 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
                     continue
                 days = (height - tip) * block_secs / DAY if tip else None
                 shown = DISPLAY.get(name, name)
+                if days is None:
+                    alerts += notice(state, f"upgrade.main.{name}.{height}", f"Network upgrade {shown} is set for "
+                                     f"mainnet block {height:,}. The wallet engine must ship before then or "
+                                     "wallets stop syncing.", now)
+                    continue
                 if days is not None and (soonest is None or days < soonest[1]):
                     soonest = (shown, days, height)
                 if days is not None:
@@ -769,7 +789,7 @@ def upgrades(engine: dict, tip: int, block_secs: float, state: dict, now: float)
                 if days <= 0 else f"Network upgrade {name} is {days:.0f} days away and the engine "
                 "does not know it yet.")
         results.append(Result("upgrade.ready", "fail", text, fixed, confirm=1))
-    else:
+    elif tip:
         results.append(ok("upgrade.ready", fixed))
     return results, alerts
 
@@ -875,10 +895,13 @@ def relay_results(cfg: dict, tip: int, now: float) -> list[Result]:
     results.append(Result("relay.ambiguous", "fail", "An AI reply needs a human look: its send may or may not "
                           "have gone out. See ambiguous.json on the relay server.", look_fixed, confirm=1)
                    if ambiguous else ok("relay.ambiguous", look_fixed))
-    inflight = os.path.join(cfg["WATCH_RELAY_STATE"], "inflight.json")
-    stuck = os.path.exists(inflight) and now - os.path.getmtime(inflight) > INFLIGHT_STUCK
+    try:
+        stuck = now - os.stat(os.path.join(cfg["WATCH_RELAY_STATE"], "inflight.json")).st_mtime > INFLIGHT_STUCK
+    except OSError:
+        stuck = False
     send_fixed = "The AI relay's sends finish again."
-    results.append(Result("relay.inflight", "fail", "An AI reply send has hung for over 30 minutes.", send_fixed)
+    results.append(Result("relay.inflight", "fail", f"An AI reply send has hung for over "
+                          f"{round(INFLIGHT_STUCK / MINUTE)} minutes.", send_fixed)
                    if stuck else ok("relay.inflight", send_fixed))
     return results
 
@@ -1013,8 +1036,7 @@ def outside_pass(cfg: dict) -> int:
         tag = f"k-{key}"
         if tag in sent:
             continue
-        publish(cfg, cfg["WATCH_ALERT_TOPIC"], text + " (seen from GitHub)", "ZAIM", "high",
-                f"rotating_light,{tag}")
+        publish(cfg, cfg["WATCH_ALERT_TOPIC"], text + " (seen from GitHub)", "ZAIM Problem", "high", tag)
     return 0
 
 
@@ -1028,7 +1050,7 @@ def weekly(state: dict, role: str, results: list[Result], now: float) -> list:
     where = "site" if role == "site" else "relay"
     text = (f"ZAIM watch on the {where} server is on. All {len(state.get('checks', {}))} checks pass."
             if not failing else f"ZAIM watch on the {where} server is on. Still failing: {', '.join(failing)}.")
-    return [("ZAIM weekly", text, "low", "calendar")]
+    return [("ZAIM Weekly", text, "low", "")]
 
 
 def run_pass(cfg: dict, role: str) -> int:
@@ -1044,9 +1066,7 @@ def run_pass(cfg: dict, role: str) -> int:
     results, alerts = passes[role](cfg, engine, state, now)
     alerts = judge(results, state, now) + alerts
     alerts += weekly(state, role, results, now)
-    for title, message, priority, tags in alerts:
-        sent = publish(cfg, cfg["WATCH_ALERT_TOPIC"], message, title, priority, tags)
-        log(f"alert {'sent' if sent else 'NOT SENT'} [{priority}] {message}")
+    state["outbox"] = deliver(cfg, state.get("outbox", []) + [[*a, now] for a in alerts], now)
     healthy = not any(c.get("alerted") == "fail" for c in state.get("checks", {}).values())
     send_beat(cfg, state, role, healthy, now)
     cutoff = now - NOTICE_KEEP
@@ -1058,6 +1078,29 @@ def run_pass(cfg: dict, role: str) -> int:
         json.dump(state, f)
     os.replace(part, state_path)
     return 0
+
+
+def deliver(cfg: dict, outbox: list, now: float) -> list:
+    """Sends each alert, oldest first, and returns the ones ntfy did not take.
+    judge() has already counted them as said, so dropping one would silence a
+    problem until its next reminder and lose a "fixed" or a notice for good.
+    A late one says when it was first meant to go out."""
+    unsent = []
+    for item in outbox:
+        try:
+            title, message, priority, tags, at = item
+        except (TypeError, ValueError):
+            continue
+        if now - at > OUTBOX_KEEP:
+            log(f"alert dropped after a day unsent: {message}")
+            continue
+        late = now - at > LATE_NOTE
+        text = message + (f" (from {dt.datetime.fromtimestamp(at, dt.timezone.utc):%H:%M} UTC)" if late else "")
+        sent = publish(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags)
+        log(f"alert {'sent' if sent else 'NOT SENT, kept for the next pass'} [{priority}] {text}")
+        if not sent:
+            unsent.append([title, message, priority, tags, at])
+    return unsent[-OUTBOX_MAX:]
 
 
 def trim_log(path: str) -> None:
@@ -1086,18 +1129,18 @@ def main() -> int:
         return 2
     if args.test_alert:
         sent = publish(cfg, cfg["WATCH_ALERT_TOPIC"], f"ZAIM watch on the {args.role} side can reach your phone.",
-                       "ZAIM test", "default", "white_check_mark")
+                       "ZAIM Test", "default", "")
         log("test alert " + ("sent" if sent else "NOT SENT"))
         return 0 if sent else 1
     if args.role == "outside":
         return outside_pass(cfg)
-    trim_log(os.path.join(HERE, "cron.log"))
     lock = open(os.path.join(HERE, ".lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         log("another pass is still running")
         return 0
+    trim_log(os.path.join(HERE, "cron.log"))
     return run_pass(cfg, args.role)
 
 

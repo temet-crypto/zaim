@@ -46,9 +46,9 @@ server is quiet and the public site fails, so you never get the same alert
 twice.
 
 **Flow test** starts a private copy of the live API image on testnet (its own
-wallets folder, port 18080 on localhost only), creates a wallet, signs out,
-restores it from its seed, opens two test wallets that hold testnet coins,
-sends a payment with a memo from one to the other, waits for it to be mined
+wallets folder, port 18080 on localhost only), opens two test wallets that
+hold testnet coins, creates a wallet, signs out, restores it from its seed,
+sends a payment with a memo from one test wallet to the other, waits for it to be mined
 and to show in the other's history and inbox, and on Sundays sends a message
 and checks who it says it is from. The canary waits while it runs. Testnet
 upgrades come before mainnet ones, so this is where an upgrade shows first.

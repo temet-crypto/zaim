@@ -108,12 +108,12 @@ def test_a_failure_alerts_once_confirmed_then_reminds_then_says_fixed():
     state = {}
     assert watch.judge([failing()], state, NOW) == []
     first = watch.judge([failing()], state, NOW + 600)
-    assert [(t, p) for t, _, p, _ in first] == [("ZAIM", "high")]
+    assert [(t, p) for t, _, p, _ in first] == [("ZAIM Problem", "high")]
     assert watch.judge([failing()], state, NOW + 1200) == []
     later = watch.judge([failing()], state, NOW + 600 + watch.REMIND_FAIL)
     assert later[0][1].startswith("Still, after 12 hours")
     fixed = watch.judge([watch.ok("site.page", "The site loads again.")], state, NOW + watch.DAY)
-    assert fixed == [("ZAIM fixed", "The site loads again.", "default", "white_check_mark")]
+    assert fixed == [("ZAIM Fixed", "The site loads again.", "default", "")]
     assert watch.judge([watch.ok("site.page", "The site loads again.")], state, NOW + watch.DAY) == []
 
 
@@ -340,3 +340,53 @@ def test_test_engines_run_locked_down_and_behind_people():
                  ["--cpu-shares", "256"], ["--ulimit", "core=0"]):
         assert any(cmd[i:i + 2] == flag for i in range(len(cmd))), flag
     assert "--read-only" in cmd and "--privileged" not in cmd
+
+
+def test_a_forged_beat_is_dropped_not_a_crash():
+    good = json.loads(watch.make_beat(KEY, "site", True, NOW))
+    for sig in ("é" * 64, "A" * 64, 12345, None, ["x"]):
+        assert watch.read_beat(KEY, json.dumps({**good, "sig": sig}), NOW) is None
+    for bad in ({**good, "ts": True}, {**good, "role": ["site"]}, {**good, "ok": "yes"}):
+        assert watch.read_beat(KEY, json.dumps(bad), NOW) is None
+    assert watch.read_beat(KEY, "[1, 2]", NOW) is None and watch.read_beat(KEY, "\\ud800", NOW) is None
+    assert watch.read_beat(KEY, json.dumps(good), NOW)["role"] == "site"
+
+
+def test_an_alert_ntfy_did_not_take_goes_out_on_the_next_pass(monkeypatch):
+    up = {"ok": False}
+    sent = []
+    def publish(cfg, topic, message, title="", priority="default", tags=""):
+        if up["ok"]:
+            sent.append((title, message))
+        return up["ok"]
+    monkeypatch.setattr(watch, "publish", publish)
+    cfg = {"WATCH_ALERT_TOPIC": "t"}
+    outbox = watch.deliver(cfg, [["ZAIM Problem", "The page is down.", "high", "", NOW]], NOW)
+    assert len(outbox) == 1 and not sent
+    up["ok"] = True
+    assert watch.deliver(cfg, outbox, NOW + watch.HOUR) == []
+    assert sent[0][0] == "ZAIM Problem" and sent[0][1].startswith("The page is down. (from ")
+    assert watch.deliver(cfg, [["ZAIM Fixed", "Back.", "default", "", NOW - 2 * watch.DAY]], NOW) == []
+    assert len(sent) == 1
+
+
+def test_no_explorer_height_means_no_all_clear(monkeypatch):
+    monkeypatch.setattr(watch, "http", fake_http({"zebra": ZEBRA % 3_800_000, "librustzcash": LRZ}))
+    results, alerts = watch.upgrades(ENGINE, 0, BLOCK_SECS, {}, NOW)
+    assert not any(r.key == "upgrade.ready" for r in results)
+    assert any("NU9" in a[1] and "3,800,000" in a[1] for a in alerts)
+    state = {"tip": {"height": TIP, "at": NOW - watch.HOUR, "block_secs": BLOCK_SECS}}
+    results, _ = watch.upgrades(ENGINE, 0, BLOCK_SECS, state, NOW)
+    assert [r.level for r in results if r.key == "upgrade.ready"] == ["ok"]
+
+
+def test_alert_titles_say_the_level_in_words_and_carry_no_emoji():
+    state = {}
+    fail = watch.Result("site.page", "fail", "Down.", "Up.", confirm=1)
+    warn = watch.Result("site.tls", "warn", "Soon.", "Fine.", confirm=1)
+    alerts = watch.judge([fail, warn], state, NOW)
+    alerts += watch.judge([watch.ok("site.page", "Up.")], state, NOW + 60)
+    alerts += watch.notice(state, "n", "News.", NOW)
+    assert [a[0] for a in alerts] == ["ZAIM Problem", "ZAIM Warning", "ZAIM Fixed", "ZAIM Notice"]
+    assert all(a[3] == "" for a in alerts)
+    assert watch.first_up("the wallet API") == "The wallet API"
