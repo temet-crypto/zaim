@@ -269,17 +269,26 @@ class TestRequestAmountMatchNeedsProof:
         assert run(m.request_list(session()))["requests"][0]["paid"] is False
 
 
-def test_a_made_up_forwarded_header_does_not_skip_the_sign_in_limit():
+@pytest.fixture
+def clean_signin_hits():
+    m.signin_hits.clear()
+    yield
+    m.signin_hits.clear()
+
+
+def test_a_made_up_forwarded_header_does_not_skip_the_sign_in_limit(clean_signin_hits):
     """nginx appends the real address to whatever X-Forwarded-For a visitor
     sends, so its first entry is the visitor's choice. The limit counts by
-    X-Real-IP, which nginx sets itself."""
+    X-Real-IP, which nginx sets itself. Headers as a request has them, so the
+    lookup ignores case the way it does live."""
     from types import SimpleNamespace
-    m.signin_hits.clear()
+    from starlette.datastructures import Headers
+
+    def request(forwarded):
+        return SimpleNamespace(client=None, headers=Headers(
+            {"x-real-ip": "198.51.100.7", "x-forwarded-for": f"{forwarded}, 198.51.100.7"}))
     for attempt in range(m.SIGNIN_MAX_PER_IP):
-        m.throttle_signin(SimpleNamespace(client=None, headers={
-            "X-Real-IP": "198.51.100.7", "X-Forwarded-For": f"203.0.113.{attempt}, 198.51.100.7"}))
+        m.throttle_signin(request(f"203.0.113.{attempt}"))
     with pytest.raises(HTTPException) as refused:
-        m.throttle_signin(SimpleNamespace(client=None, headers={
-            "X-Real-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.250, 198.51.100.7"}))
+        m.throttle_signin(request("203.0.113.250"))
     assert refused.value.status_code == 429
-    m.signin_hits.clear()

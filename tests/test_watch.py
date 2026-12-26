@@ -348,7 +348,9 @@ def test_a_forged_beat_is_dropped_not_a_crash():
         assert watch.read_beat(KEY, json.dumps({**good, "sig": sig}), NOW) is None
     for bad in ({**good, "ts": True}, {**good, "role": ["site"]}, {**good, "ok": "yes"}):
         assert watch.read_beat(KEY, json.dumps(bad), NOW) is None
-    assert watch.read_beat(KEY, "[1, 2]", NOW) is None and watch.read_beat(KEY, "\\ud800", NOW) is None
+    assert watch.read_beat(KEY, "[1, 2]", NOW) is None and watch.read_beat(KEY, "[" * 4000, NOW) is None
+    assert watch.read_beat(KEY, json.dumps({**good, "sig": "\ud800" * 64}), NOW) is None
+    assert watch.read_beat(KEY, json.dumps({**good, "role": "\ud800"}), NOW) is None
     assert watch.read_beat(KEY, json.dumps(good), NOW)["role"] == "site"
 
 
@@ -368,6 +370,10 @@ def test_an_alert_ntfy_did_not_take_goes_out_on_the_next_pass(monkeypatch):
     assert sent[0][0] == "ZAIM Problem" and sent[0][1].startswith("The page is down. (from ")
     assert watch.deliver(cfg, [["ZAIM Fixed", "Back.", "default", "", NOW - 2 * watch.DAY]], NOW) == []
     assert len(sent) == 1
+    up["ok"], tries = False, []
+    monkeypatch.setattr(watch, "publish", lambda *a, **k: tries.append(a) and False)
+    queue = [["ZAIM Problem", f"Down {i}.", "high", "", NOW] for i in range(3)]
+    assert watch.deliver(cfg, queue, NOW) == queue and len(tries) == 1
 
 
 def test_no_explorer_height_means_no_all_clear(monkeypatch):
@@ -390,3 +396,25 @@ def test_alert_titles_say_the_level_in_words_and_carry_no_emoji():
     assert [a[0] for a in alerts] == ["ZAIM Problem", "ZAIM Warning", "ZAIM Fixed", "ZAIM Notice"]
     assert all(a[3] == "" for a in alerts)
     assert watch.first_up("the wallet API") == "The wallet API"
+
+
+def test_an_expired_domain_says_so_in_plain_words(monkeypatch):
+    gone = (watch.dt.datetime.now(watch.dt.timezone.utc) - watch.dt.timedelta(days=3)).isoformat()
+    monkeypatch.setattr(watch, "http", fake_http({"rdap": json.dumps(
+        {"events": [{"eventAction": "expiration", "eventDate": gone}]})}))
+    result = watch.domain_expiry("example.com")
+    assert result.level == "fail" and result.text == "The example.com domain has run out. Renew it now."
+
+
+def test_a_crashing_check_still_alerts_saves_state_and_beats(tmp_path, monkeypatch):
+    sent, beats = [], []
+    def broken(*args):
+        raise ValueError("a bad field")
+    monkeypatch.setattr(watch, "site_pass", broken)
+    monkeypatch.setattr(watch, "publish", lambda cfg, topic, message, title="", *a, **k: sent.append(title) or True)
+    monkeypatch.setattr(watch, "send_beat", lambda cfg, state, role, healthy, now: beats.append(healthy))
+    cfg = {"WATCH_STATE": str(tmp_path / "state.json"), "WATCH_ALERT_TOPIC": "t"}
+    watch.run_pass(cfg, "site")
+    watch.run_pass(cfg, "site")
+    assert "ZAIM Problem" in sent and len(beats) == 2 and beats[-1] is False
+    assert json.loads((tmp_path / "state.json").read_text())["checks"]["watch.site"]["alerted"] == "fail"

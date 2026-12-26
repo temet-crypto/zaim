@@ -279,7 +279,7 @@ def read_beat(key: bytes, text: str, now: float) -> dict | None:
             return None
         if not isinstance(sig, str) or not HEX64.fullmatch(sig) or not hmac.compare_digest(sig, sign(key, beat)):
             return None
-    except (TypeError, ValueError):     # anything at all on the topic: drop it, never stop the pass
+    except Exception:  # noqa: BLE001 - anything on the topic (deep nesting too): drop it, never stop the pass
         return None
     if beat["ts"] > now + 5 * MINUTE:
         return None
@@ -554,6 +554,9 @@ def domain_expiry(domain: str) -> Result | None:
                 return None
             days = (ends - dt.datetime.now(dt.timezone.utc)).days
             fixed = f"The {domain} domain is renewed."
+            if days <= 0:
+                return Result("site.domain", "fail", f"The {domain} domain has run out. Renew it now.", fixed,
+                              confirm=1)
             if days < DOMAIN_FAIL_DAYS:
                 return Result("site.domain", "fail", f"The {domain} domain runs out in {days} days.", fixed, confirm=1)
             if days < DOMAIN_WARN_DAYS:
@@ -1047,9 +1050,8 @@ def weekly(state: dict, role: str, results: list[Result], now: float) -> list:
         return []
     state["weekly"] = week
     failing = [k for k, c in state.get("checks", {}).items() if c.get("alerted")]
-    where = "site" if role == "site" else "relay"
-    text = (f"ZAIM watch on the {where} server is on. All {len(state.get('checks', {}))} checks pass."
-            if not failing else f"ZAIM watch on the {where} server is on. Still failing: {', '.join(failing)}.")
+    text = (f"ZAIM watch on the {role} server is on. All {len(state.get('checks', {}))} checks pass."
+            if not failing else f"ZAIM watch on the {role} server is on. Still failing: {', '.join(failing)}.")
     return [("ZAIM Weekly", text, "low", "")]
 
 
@@ -1063,7 +1065,14 @@ def run_pass(cfg: dict, role: str) -> int:
     now = time.time()
     engine = load_engine()
     passes = {"site": site_pass, "relay": relay_pass}
-    results, alerts = passes[role](cfg, engine, state, now)
+    crash_fixed = f"The watch on the {role} server runs all its checks again."
+    try:
+        results, alerts = passes[role](cfg, engine, state, now)
+        results.append(ok(f"watch.{role}", crash_fixed))
+    except Exception as e:  # noqa: BLE001 - one bad check or file must not stop the alerts, state and beat
+        log(f"the {role} pass crashed: {type(e).__name__}: {str(e)[:200]}")
+        results, alerts = [Result(f"watch.{role}", "fail", f"The watch on the {role} server hit an error "
+                                  f"({type(e).__name__}). Its other checks did not run.", crash_fixed)], []
     alerts = judge(results, state, now) + alerts
     alerts += weekly(state, role, results, now)
     state["outbox"] = deliver(cfg, state.get("outbox", []) + [[*a, now] for a in alerts], now)
@@ -1085,8 +1094,7 @@ def deliver(cfg: dict, outbox: list, now: float) -> list:
     judge() has already counted them as said, so dropping one would silence a
     problem until its next reminder and lose a "fixed" or a notice for good.
     A late one says when it was first meant to go out."""
-    unsent = []
-    for item in outbox:
+    for i, item in enumerate(outbox):
         try:
             title, message, priority, tags, at = item
         except (TypeError, ValueError):
@@ -1096,11 +1104,12 @@ def deliver(cfg: dict, outbox: list, now: float) -> list:
             continue
         late = now - at > LATE_NOTE
         text = message + (f" (from {dt.datetime.fromtimestamp(at, dt.timezone.utc):%H:%M} UTC)" if late else "")
-        sent = publish(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags)
-        log(f"alert {'sent' if sent else 'NOT SENT, kept for the next pass'} [{priority}] {text}")
-        if not sent:
-            unsent.append([title, message, priority, tags, at])
-    return unsent[-OUTBOX_MAX:]
+        if not publish(cfg, cfg["WATCH_ALERT_TOPIC"], text, title, priority, tags):
+            # ntfy is down: one wait per pass, not one per alert, and the order holds.
+            log(f"alert NOT SENT, kept for the next pass with {len(outbox) - i - 1} more: {text}")
+            return outbox[i:][-OUTBOX_MAX:]
+        log(f"alert sent [{priority}] {text}")
+    return []
 
 
 def trim_log(path: str) -> None:
@@ -1124,6 +1133,8 @@ def main() -> int:
     os.umask(0o077)
     cfg = load_settings(args.env)
     missing = [k for k in ("WATCH_ALERT_TOPIC", "WATCH_BEAT_TOPIC", "WATCH_BEAT_KEY") if not cfg.get(k)]
+    if not missing and not HEX64.fullmatch(cfg["WATCH_BEAT_KEY"]):
+        missing = ["WATCH_BEAT_KEY (64 hex characters)"]
     if missing:
         log("missing settings: " + ", ".join(missing))
         return 2
