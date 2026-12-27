@@ -281,12 +281,9 @@ function AuthScreen({ onAuth }) {
     <div className="mp-scroll">
       <div className="mp-band-blue" style={{ position: "relative", padding: "36px 16px", borderBottom: `2px solid ${T.black}`, display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12 }}>
         <div style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%) rotate(18deg)", width: 3, height: 104, background: up == null ? T.white : (up ? T.teal : T.red) }} />
-        <div className="mp-big" style={{ color: T.white, fontSize: 50, letterSpacing: -2 }}>ZAIM</div>
+        <div className="mp-big" style={{ color: T.white, fontSize: 50, letterSpacing: -2 }}>ZEC</div>
         {price?.usd != null && (
-          <div style={{ textAlign: "right", paddingBottom: 6 }}>
-            <div className="mp-lbl-sm" style={{ color: up == null ? T.white : (up ? T.teal : T.red) }}>ZEC</div>
-            <div style={{ fontFamily: F.display, fontWeight: 800, fontSize: 50, color: T.white, letterSpacing: -2, lineHeight: .95 }}>{fmtUsd(price.usd)}</div>
-          </div>
+          <div style={{ textAlign: "right", paddingBottom: 6, fontFamily: F.display, fontWeight: 800, fontSize: 50, color: T.white, letterSpacing: -2, lineHeight: .95 }}>{fmtUsd(price.usd)}</div>
         )}
       </div>
       {notice && (
